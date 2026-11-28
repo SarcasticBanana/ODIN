@@ -1,4 +1,4 @@
-function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx, vy, Phi_0, T_sim, warmupTime, initialState, saveOutput)
+function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx, vy, Phi_0, T_sim, initialState, saveOutput, simLabel)
     tic;
     %% 0. RANDOM SEED
     % Fixing the seed makes every run identical. Use 'shuffle' for a new random
@@ -14,17 +14,16 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
     % nx = 50;  ny = 50;      % sensor size in pixels. MUST match nx/ny in your
                                % angular-rate pipeline.
                                
-    if ~exist("T_sim","var")
+    if ~exist("T_sim","var") | isempty(T_sim)
         T_sim = min(abs((nx.*(vx>0)-x0_init)./vx),abs((ny.*(vy>0)-y0_init)./vy));              % total simulated time (seconds)
     end
     % warm up is extra history, where tsim still remains the recorded
     % duration.
-    if ~exist("warmupTime","var"), warmupTime = 0; end
     if ~exist("initialState","var"), initialState = []; end
     if ~exist("saveOutput","var"), saveOutput = true; end
+    if ~exist("simLabel","var"), simLabel = "synthetic_debris_events"; end
 
-    tStart = -warmupTime;
-    disp(['Warm-up: ', num2str(warmupTime),' s'])
+    tStart = 0;
     disp(['Simulating T = ',num2str(T_sim), 's of data']);
     dt = min(1e-3, 0.2/max(hypot(vx,vy), eps)); % time step used to LOOK UP the target's light on
                                                 % each pixel (seconds). Photon arrival times are
@@ -134,7 +133,7 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
     if fullNoise
         h_bg        = b*(log(lam_bg) - log(lambda_r))/lam_bg;   % voltage jump per sky photon
         evPerPhoton = 1 + max(0, h_bg)/abs(c_neg);
-        estEvents   = numel(xList)*numel(yList)*(warmupTime + T_sim)*lam_bg*evPerPhoton;
+        estEvents   = numel(xList)*numel(yList)*T_sim*lam_bg*evPerPhoton;
         fprintf('Estimated background events: %.2e\n', estEvents);
         if estEvents > maxEventsAllowed
             error(['Full-noise mode would create ~%.1e events. Reduce nx/ny, T_sim, ' ...
@@ -154,7 +153,7 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
     events    = zeros(1e6, 4);     % columns: x, y, polarity(-1/+1), time(s)
     evCount   = 0;                 % how many rows of 'events' are filled
     nCols     = numel(xList);
-    nextPrint = 0.2;               % next progress-print threshold (10%, 20%, ...)
+    nextPrint = 0.1;               % next progress-print threshold (10%, 20%, ...)
     
     finalState.V = zeros(ny, nx);     % allocate the state output before the loops
     finalState.V_ref = zeros(ny, nx); % uses y,x indexing
@@ -229,7 +228,7 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
         if ci/nCols >= nextPrint
             % fprintf('  %3.0f%%  (%d events so far)\n', 100*ci/nCols, evCount);
             fprintf("finished step %i/%i (%.0f%%, %.1fs left)\n",ci,nCols,100*ci/nCols,totalToc/(ci/nCols) - totalToc)
-            nextPrint = nextPrint + 0.2;
+            nextPrint = nextPrint + 0.1;
         end
     end
     events  = events(1:evCount,:);   % drop the unused pre-allocated rows
@@ -265,10 +264,11 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
         toc, size(events_out,1), nTarget, sum(events(:,3)>0), sum(events(:,3)<0));
     if ~saveOutput, return; end
     if Phi_0 > 0
-        writematrix(events_out, sprintf("model/Payload Models/Event Data Simulation Model/census/synthetic_debris_events_x%i_y%i_vx%.2f_vy%.2f_tsim%.2f.txt",x0,y0_init,vx,vy,T_sim), 'Delimiter', 'space');
+        simFolder = "census";
     else
-        writematrix(events_out, sprintf("model/Payload Models/Event Data Simulation Model/censusNoise/synthetic_debris_events_x%i_y%i_vx%.2f_vy%.2f_tsim%.2f.txt",x0,y0_init,vx,vy,T_sim), 'Delimiter', 'space');
+        simFolder = "censusNoise";
     end
+    writematrix(events_out, sprintf("model/Payload Models/Event Data Simulation Model/%s/%s_x%i_y%i_vx%.4f_vy%.4f_tsim%.4f.txt",simFolder,simLabel,x0,y0_init,vx,vy,T_sim), 'Delimiter', 'space');
     % fprintf('Wrote synthetic_debris_events.txt  (columns: x y pol t_us)\n');
 end
 

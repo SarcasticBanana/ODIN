@@ -1,62 +1,107 @@
+%% simulate steady state
 clear; clc; close all;
 odinPath();
 
+nxSteady = 512;
+nySteady = 512;
 nx = 2560;
 ny = 2560;
-N = 10;
+
+tSteadyState = 1e3;
+steadyState = [];
+[~,steadyState] = eventDataStreamFun(nxSteady, nySteady, -nxSteady, -nySteady, 0, 0, 0, tSteadyState, [], true, "steady_state");
+steadyStateUps.V = repmat(steadyState.V,nx/nxSteady,ny/nySteady);
+steadyStateUps.V_ref = repmat(steadyState.V_ref,nx/nxSteady,ny/nySteady);
+
+%%
+N = 6;
+
 % odd indices are x=0, y=any (with pos x vel)
 % even indices are x=any, y=0 (with pos y vel)
-x0s = round(rand(1,N)*nx);
+x0s = round(rand(1,N)*nx/2+nx/4);
 x0s(1:2:end) = 0;
-y0s = round(rand(1,N)*ny);
+y0s = round(rand(1,N)*ny/2+ny/4);
 y0s(2:2:end) = 0;
-vMax = 3e3; % for a max diagonal event, the fastest an object can go to cross in 0.5s
+vMax = 800; % Vmax (km/s) * (focalLength / slantRange) / pixelPitch =approx= 15e3*(0.475/200e3)/4.86e-6
 vxs = rand(1,N)*vMax;
 vxs(2:2:end) = vxs(2:2:end).*(round(rand(1,N/2))*2-1);
 vys = rand(1,N)*vMax;
 vys(1:2:end) = vys(1:2:end).*(round(rand(1,N/2))*2-1);
 
 ts = min(abs((nx.*(vxs>0)-x0s)./vxs),abs((ny.*(vys>0)-y0s)./vys));
-tfilter = ts<0.5 | ts>20;
+tfilter = ts<2 | ts>20;
 x0s(tfilter) = [];
 y0s(tfilter) = [];
 vxs(tfilter) = [];
 vys(tfilter) = [];
+ts(tfilter) = [];
 N = nnz(~(tfilter));
 disp(['Proceeding with ', num2str(N), ' long-enough events']);
+
+ts = ts+10;
+xborder = x0s==0;
+x0s(xborder) = -vxs(xborder)*5;
+y0s(xborder) = y0s(xborder)-vys(xborder)*5;
+yborder = y0s==0;
+y0s(yborder) = -vys(yborder)*5;
+x0s(yborder) = x0s(yborder)-vxs(yborder)*5;
+x0s = round(x0s);
+y0s = round(y0s);
 
 figure; quiver(x0s,y0s,vxs,vys);
 xline([0,nx]);
 yline([0,nx]);
-%% using random x0, y0 values
-% implement phi_0 photon flux 
+
+%% for random debris starting positions
 Phi0 = 688000;
+
 for i=1:N
-    [~] = eventDataStreamFun(nx, ny, x0s(i),y0s(i),vxs(i),vys(i),Phi0);
+    % fprintf("Simulating N=%i",i);
+    eventDataStreamFun(nx, ny, x0s(i), y0s(i), vxs(i), vys(i), Phi0, ts(i), steadyStateUps, true, "debris");
 end
 
-%% full random noise
-clear; clc; close all;
-odinPath();
+%% instantaneous data rate
+filelist = dir("model/Payload Models/Event Data Simulation Model/census/*.txt");
+noisefilelist = dir("model/Payload Models/Event Data Simulation Model/censusNoise/*.txt");
 
-nx = 100;
-ny = 100;
-% N = 100;
+[tCenters, bps] = fitDataRate(nxSteady,nySteady,0.5,noisefilelist(1).name);
+steadyStateData.t = tCenters;
+steadyStateData.bps = bps;
+%%
+% plot(steadyStateData.t,steadyStateData.bps/1e6);
+for i=1:length(filelist)
+    regex = regexp(filelist(i).name,"_x(.+)_y(.+)_vx(.+)_vy(.+)_tsim(.+).txt",'tokens');
+    x0post(i) = str2double(regex{1}{1});
+    y0post(i) = str2double(regex{1}{2});
+    vxpost(i) = str2double(regex{1}{3});
+    vypost(i) = str2double(regex{1}{4});
+    tspost(i) = str2double(regex{1}{5});
 
-% Ts = linspace(1,1000,N);
+    [tCenters, bps] = fitDataRate(nx,ny,0.2,filelist(i).name);
+    debrisData(i).tCenters = tCenters;
+    debrisData(i).bps = bps;
+end
 
-Phi0 = 0;
-
-% [events,finalState] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, Phi0, 2000, 0, [], false);
-
-finalState = [];
-eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, Phi0, 2000, 0, finalState, true);
+%%
+figure("Position",[0.5 0.5 8 9]); tiledlayout(5,1,"TileSpacing","tight","Padding","compact");
+colors = orderedcolors("gem");
+for i=1:length(debrisData)
+    nexttile; hold on;
+    plot(steadyStateData.t,steadyStateData.bps/1e6,'k--');
+    plot(tSteadyState+debrisData(i).tCenters,debrisData(i).bps/1e6,'Color',colors(i,:));
+    xregion(tSteadyState+[tspost(i)/2+(tspost(i)-10)/2, tspost(i)/2-(tspost(i)-10)/2],'FaceColor',colors(i,:))
+    legend("Noise","Debris","In FOV","Location","northeast");
+    xlabel("Time (s)");
+    ylabel("Data Rate (Mbps)");
+    grid on; box on;
+    xlim([980 1025]);
+end
 
 %%
 % filelist = dir("model/Payload Models/Event Data Simulation Model/census/*.txt");
-filelist = dir("model/Payload Models/Event Data Simulation Model/censusNoise/*.txt");
+noisefilelist = dir("model/Payload Models/Event Data Simulation Model/censusNoise/*.txt");
 try oldSamples = load("eventSamplesNoise.mat"); catch; end
-Npost = length(filelist);
+Npost = length(noisefilelist);
 dataRate64 = zeros(1,Npost);
 dataRate16 = zeros(1,Npost);
 detectable = zeros(1,Npost);
@@ -67,15 +112,15 @@ vypost = zeros(1,Npost);
 tspost = zeros(1,Npost);
 
 for i=1:Npost
-    filepath = [filelist(i).folder,'\',filelist(i).name];
+    filepath = [noisefilelist(i).folder,'\',noisefilelist(i).name];
     [dataRate64(i),dataRate16(i)] = txt2binCalc(filepath);
     dataRate64(i) = dataRate64(i)*(2560^2)/(nx*ny);
     dataRate16(i) = dataRate16(i)*(2560^2)/(nx*ny);
-    if ~contains(filelist(i).folder,'Noise')
+    if ~contains(noisefilelist(i).folder,'Noise')
         detectable(i) = AngularRateFun(filepath,"detection");
     end
 
-    regex = regexp(filelist(i).name,"_x(.+)_y(.+)_vx(.+)_vy(.+)_tstart(.+)_tend(.+).txt",'tokens');
+    regex = regexp(noisefilelist(i).name,"_x(.+)_y(.+)_vx(.+)_vy(.+)_tsim(.+).txt",'tokens');
     x0post(i) = str2double(regex{1}{1});
     y0post(i) = str2double(regex{1}{2});
     vxpost(i) = str2double(regex{1}{3});
@@ -145,17 +190,13 @@ grid on;
 xlabel('Simulation Time (s)');
 ylabel('Data Rate (Mbps)');
 
-%%
-x = 400e3:N;
-[p,S] = polyfit(times(400e3:end)*1e6,x,1);
-f = polyval(p,)
 %% calculate time for autodetection script
-filelist = dir("model/Payload Models/Event Data Simulation Model/census/*.txt");
-N = length(filelist);
+noisefilelist = dir("model/Payload Models/Event Data Simulation Model/census/*.txt");
+N = length(noisefilelist);
 Npost = zeros(1,N);
 
 for i=1:N
-    filepath = [filelist(i).folder,'\',filelist(i).name];
+    filepath = [noisefilelist(i).folder,'\',noisefilelist(i).name];
     rawData = readmatrix(filepath);
     Npost(i) = length(rawData);
     % [dataRate64(i),dataRate16(i),nBits16(i)] = txt2binCalc(filepath);
@@ -169,46 +210,25 @@ end
 Ops = nBins*2560*2560*21*21;
 
 %%
-function bps = fitDataRate(filename)
+function [binCenters,bps] = fitDataRate(nx,ny,tBin,filename)
     rawData = readmatrix(filename);
-    N = length(rawData);
-    times = rawData(:,4);
-    % No10 = round(N/100);
-    % [p,S] = polyfit(times(N-No10:N)/1e6,0:No10,1);
-    % [fitresult,gof] = fit(times(N-No10:N),(0:No10)','poly1');
-    % eventsPerSec = fitresult.p1*1e6;
-    % bps = eventsPerSec*64;
-    % fprintf("Fit to slope of %.0f events/sec = %.2f Mbps with R^2 = %.6f\n",eventsPerSec,bps/1e6,gof.rsquare);
-
-    binW = 0.25e6;
-    centerBins = binW/2:binW:times(end);
-    tbins = [centerBins-binW/2;
-             centerBins+binW/2];
-    for i=1:length(centerBins)
-        tInBin = times(times>tbins(1,i) & times<tbins(2,i));
-        bpsAtT(i) = numel(tInBin)*1e6/(tInBin(end)-tInBin(1));
+    % xs = rawData(:,1);
+    % ys = rawData(:,2);
+    times = rawData(:,4)/1e6;
+    % tBin = 0.5;
+    binCenters = tBin/2:tBin:times(end)-tBin/2;
+    binStarts = 0:tBin:times(end)-tBin;
+    for i=1:numel(binStarts)
+        xTimes = times(times>binStarts(i) & times<binStarts(i)+tBin);
+        yNs = 1:numel(xTimes);
+        [p,~] = polyfit(xTimes,yNs,1);
+        bps(i) = p(1)*(2560^2)/(nx*ny)*64;
     end
-    % figure; plot(centerBins,bpsAtT)
-    % xlabel('Time');
-    % ylabel('Data Rate (bps)');
-    % figure; plot(1./sqrt(centerBins),bpsAtT)
-    % xlabel('Time (1/sqrt(s))');
-    % ylabel('Data Rate (bps)');
-    ft = fittype( 'a*x*exp(c*x)+b*exp(d*x)+e', 'independent', 'x', 'dependent', 'y' );
-    opts = fitoptions( 'Method', 'NonlinearLeastSquares' );
-    opts.Lower = [0 -Inf -Inf -Inf 0];
-    opts.StartPoint = [0.05, -0.5, -0.5, -0.1, 0.5];
-    opts.Upper = [Inf 0 0 0 Inf];
-    [fitresult, gof] = fit((centerBins/1e6)', (bpsAtT/1e6)', ft, opts);
-    eventsPerSec = fitresult.e*1e6;
-    bps = eventsPerSec*64;
 
-    figure;
-    plot(fitresult, (centerBins/1e6)', (bpsAtT/1e6)');
-    grid on;
+    % figure; plot(binCenters,dataRate/1e6);
+    % grid on;
 
-
-    fprintf("Fit to final slope of %.0f events/sec = %.2f Mbps with R^2 = %.6f\n",eventsPerSec,bps/1e6,gof.rsquare);
+    % fprintf("Fit to final slope of %.0f events/sec = %.2f Mbps with R^2 = %.6f\n",eventsPerSec,bps/1e6,gof.rsquare);
 end
 
 function [bps64,bps16,nBits16] = txt2binCalc(filename)
