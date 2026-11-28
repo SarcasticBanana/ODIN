@@ -28,6 +28,10 @@ for k = 1:nSamples
     stats(k,4) = std(Vref);
     stats(k,5) = std(V - Vref);
 
+    % If you want to extract the Events per second for your resolution, multiply by pixel length*pixelheight 
+    % (ex: 2560 x 2560 or 1920 x 1080)
+    stats(k,6) = size(events,1)/(nx*ny*time_step(k));
+    
     fprintf('%.1f seconds\n',tEnd(k));
 end
 
@@ -35,14 +39,18 @@ end
 % The time are plotted at each windows midpoint because they describe the mean of the window.
 rateTime = tEnd - time_step/2;
 panelTitles = {'Mean V', 'Mean V_{ref}', 'Std V', 'Std V_{ref}', ...
-               'Std (V - V_{ref})'};
+               'Std (V - V_{ref})', 'Event Rate per Pixel'};
 
 figure;
 tiledlayout(3,2);
-for j = 1:5
+for j = 1:6
     nexttile;
     plot(tEnd,stats(:,j),'.-');
-    ylabel('Voltage');
+    if j == 6
+        ylabel('Events/Pixel/Second')
+    else
+        ylabel('Voltage');
+    end
     title(panelTitles{j});
     xlabel('Time (s)');
     grid on;
