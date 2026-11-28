@@ -2,8 +2,8 @@ clear; clc; close all;
 odinPath();
 
 % needs to match dimensions from eventDataStreamFun.m 
-nx = 50;
-ny = 50;
+nx = 100;
+ny = 100;
 
 % faster timestep for earlier, then slower for later once presumed steady state has occured, this can be changed to
 % any desired timestep
@@ -17,7 +17,7 @@ state = [];
 for k = 1:nSamples
     % Each window starts from the previous ones ending state
     [events, state] = eventDataStreamFun( ...
-        nx/2, ny/2, 0, 0, 0, time_step(k), 0, state, false);
+        nx, ny, nx/2, ny/2, 0, 0, 0, time_step(k), 0, state, false);
 
     V = state.V(:);
     Vref = state.V_ref(:);

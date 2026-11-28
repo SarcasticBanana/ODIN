@@ -1,4 +1,4 @@
-function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx, vy, Phi_0, T_start, T_sim, warmupTime, initialState, saveOutput)
+function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx, vy, Phi_0, T_sim, warmupTime, initialState, saveOutput)
     tic;
     %% 0. RANDOM SEED
     % Fixing the seed makes every run identical. Use 'shuffle' for a new random
@@ -14,12 +14,12 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
     % nx = 50;  ny = 50;      % sensor size in pixels. MUST match nx/ny in your
                                % angular-rate pipeline.
                                
-    if nargin<6
+    if ~exist("T_sim","var")
         T_sim = min(abs((nx.*(vx>0)-x0_init)./vx),abs((ny.*(vy>0)-y0_init)./vy));              % total simulated time (seconds)
     end
     % warm up is extra history, where tsim still remains the recorded
     % duration.
-    if ~exist("warmupTime","var"), warmupTime = 2000; end
+    if ~exist("warmupTime","var"), warmupTime = 0; end
     if ~exist("initialState","var"), initialState = []; end
     if ~exist("saveOutput","var"), saveOutput = true; end
 
@@ -160,7 +160,7 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
     finalState.V_ref = zeros(ny, nx); % uses y,x indexing
     totalToc = 0;
     for ci = 1:nCols
-        % pixelClock = tic;
+        pixelClock = tic;
         ix = xList(ci);
         [tx1, tx2] = axis_times(x0, vx, ix-m, ix+m);
 
@@ -224,13 +224,13 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
                 evCount = need;
             end
         end
-        % stopToc = toc(pixelClock);
-        % totalToc = totalToc+stopToc;
-        % if ci/nCols >= nextPrint
-        %     % fprintf('  %3.0f%%  (%d events so far)\n', 100*ci/nCols, evCount);
-        %     fprintf("finished step %i/%i (%.0f%%, %.1fs left)\n",ci,nCols,100*ci/nCols,totalToc/(ci/nCols) - totalToc)
-        %     nextPrint = nextPrint + 0.2;
-        % end
+        stopToc = toc(pixelClock);
+        totalToc = totalToc+stopToc;
+        if ci/nCols >= nextPrint
+            % fprintf('  %3.0f%%  (%d events so far)\n', 100*ci/nCols, evCount);
+            fprintf("finished step %i/%i (%.0f%%, %.1fs left)\n",ci,nCols,100*ci/nCols,totalToc/(ci/nCols) - totalToc)
+            nextPrint = nextPrint + 0.2;
+        end
     end
     events  = events(1:evCount,:);   % drop the unused pre-allocated rows
     nTarget = evCount;               % events produced by the circuit simulation
@@ -267,7 +267,7 @@ function [events, finalState] = eventDataStreamFun(nx, ny, x0_init, y0_init, vx,
     if Phi_0 > 0
         writematrix(events_out, sprintf("model/Payload Models/Event Data Simulation Model/census/synthetic_debris_events_x%i_y%i_vx%.2f_vy%.2f_tsim%.2f.txt",x0,y0_init,vx,vy,T_sim), 'Delimiter', 'space');
     else
-        writematrix(events_out, sprintf("model/Payload Models/Event Data Simulation Model/censusNoise/synthetic_debris_events_x%i_y%i_vx%.2f_vy%.2f_tstart%.2f_tend%.2f.txt",x0,y0_init,vx,vy,T_start,T_start+T_sim), 'Delimiter', 'space');
+        writematrix(events_out, sprintf("model/Payload Models/Event Data Simulation Model/censusNoise/synthetic_debris_events_x%i_y%i_vx%.2f_vy%.2f_tsim%.2f.txt",x0,y0_init,vx,vy,T_sim), 'Delimiter', 'space');
     end
     % fprintf('Wrote synthetic_debris_events.txt  (columns: x y pol t_us)\n');
 end

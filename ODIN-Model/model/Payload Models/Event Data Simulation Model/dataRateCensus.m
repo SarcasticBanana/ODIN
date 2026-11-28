@@ -44,18 +44,13 @@ ny = 100;
 % N = 100;
 
 % Ts = linspace(1,1000,N);
-diffT = 5;
-startTs = 0:diffT:5000;
-N = length(startTs);
 
 Phi0 = 0;
 
 % [events,finalState] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, Phi0, 2000, 0, [], false);
 
 finalState = [];
-for i=1:N
-    [~,finalState] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, Phi0, startTs(i), diffT, 0, finalState, true);
-end
+eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, Phi0, 2000, 0, finalState, true);
 
 %%
 % filelist = dir("model/Payload Models/Event Data Simulation Model/census/*.txt");
@@ -150,6 +145,10 @@ grid on;
 xlabel('Simulation Time (s)');
 ylabel('Data Rate (Mbps)');
 
+%%
+x = 400e3:N;
+[p,S] = polyfit(times(400e3:end)*1e6,x,1);
+f = polyval(p,)
 %% calculate time for autodetection script
 filelist = dir("model/Payload Models/Event Data Simulation Model/census/*.txt");
 N = length(filelist);
