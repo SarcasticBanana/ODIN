@@ -14,7 +14,15 @@ con = cell(1, numel(st));
 iv = zeros(0, 2); % iv: windows of every station, cut at the run ends [s]
 for g = 1:numel(st)
     con{g} = contactTimes(out, cfg, st(g));
-    iv = [iv; max(con{g}.aos(:), out.t(1)), min(con{g}.los(:), out.t(end))];
+    a = con{g}.aos(:);
+    b = con{g}.los(:);
+    a(isnan(a)) = out.t(1);
+    b(isnan(b)) = out.t(end);
+
+    a = max(out.t(1),   a - 300);
+    b = min(out.t(end), b + 300);
+    keep = b > a;
+    iv = [iv; a(keep), b(keep)];
 end
 iv = sortrows(iv);
 

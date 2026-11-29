@@ -19,6 +19,14 @@ function qualify = buildDebrisQualification(masterSizeFile, sensorTable)
         'Invalid MASTER density or empty altitude bin.');
     % Column j gives the fraction at or above the j-th bin center.
     tail = [fliplr(cumsum(fliplr(density),2))./sum(density,2), zeros(nH,1)];
+    % tail(:,j) is the fraction of the full population at or above diameter(j).
+    % The extra final column of tail is zero when no diameter qualifies.
+    firstAtLeast3 = find(diameter >= 3, 1, 'first');
+    if isempty(firstAtLeast3)
+        firstAtLeast3 = nD + 1;
+    end
+    fracAtLeast3 = tail(:, firstAtLeast3);
+
     assert(all(diff(altitude)==10),'Expected 10 km MASTER altitude bins.');
     edges = [altitude-5; altitude(end)+5];
 
@@ -32,7 +40,7 @@ function qualify = buildDebrisQualification(masterSizeFile, sensorTable)
         'Sensor thresholds must span MASTER diameters and increase with size.');
     qualify = @evaluate;
 
-    function p = evaluate(h,k,v)
+    function [p, pQualSub3, pAllSub3] = evaluate(h,k,v)
         assert(isequal(size(h),size(k)) || isscalar(h) || isscalar(k));
         shape = size(h + zeros(size(k)));
         assert(isequal(shape,size(v)) || prod(shape)==1 || isscalar(v));
@@ -59,5 +67,16 @@ function qualify = buildDebrisQualification(masterSizeFile, sensorTable)
         end
         p = template;
         p(active) = tail(sub2ind(size(tail),bin,lo));
+        if nargout > 1
+            % Qualified 1 <= D < 3 cm contribution, relative to all 1-5 cm debris.
+            pQualSub3 = template;
+            pQualSub3(active) = max(0, p(active) - fracAtLeast3(bin));
+        end
+
+        if nargout > 2
+            % All 1 <= D < 3 cm debris, before applying the sensor limit.
+            pAllSub3 = template;
+            pAllSub3(active) = 1 - fracAtLeast3(bin);
+        end
     end
 end

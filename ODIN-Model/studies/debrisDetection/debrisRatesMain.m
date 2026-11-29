@@ -285,6 +285,8 @@ p_vrel           = zeros(nVBins, nR, N);
 NqualHistory     = zeros(nVBins, nR, N); % qualified objects per speed-range bin
 NinView          = zeros(N, 1);          % all 1-5 cm objects before qualification
 NqualInView      = zeros(N, 1);          % qualified objects in view (all speeds)
+Nsub3InView     = zeros(N, 1);           % All modeled 1 <= D < 3 cm objects in FOV
+NqualSub3InView = zeros(N, 1);           % Sensor-qualified subset of those objects
 NqualOutsideBins = zeros(N, 1);          % qualified weight outside vBins limits
 
 % Precompute slant-range bin index matching [nXi x nEta x nR x nIncs]
@@ -397,8 +399,12 @@ for it = 1:N
         altAll    = [hobsECI(cellIdx); hobsECI(cellIdx)];
 
         speedForSensor = [vPerp_asc(nz); vPerp_desc(nz)];
-        pSizeQual      = qualify(altAll, rAll, speedForSensor);
-        wQual          = wAll .* pSizeQual;
+
+        [pSizeQual, pQualSub3, pAllSub3] = qualify(altAll, rAll, speedForSensor);
+
+        wQual = wAll .* pSizeQual;       % Existing full-population calculation
+        Nsub3InView(it)     = dot(wAll, pAllSub3);
+        NqualSub3InView(it) = dot(wAll, pQualSub3);
 
         % Expected objects in view before and after sensor qualification
         NinView(it)     = sum(wAll);
@@ -565,6 +571,49 @@ fprintf('\nPeak sampled occupancy: %.6g qualified objects at u = %.2f deg\n', ..
     peakQualified, uDeg(peakIdx));
 %disp(orbitOpportunity(peakIdx,:));
 
+%% Science-size debris over one reference orbit: 1 <= D < 3 cm
+
+[uPlotSub3, idxSub3] = sort(uDeg(:));
+allSub3  = Nsub3InView(idxSub3);
+qualSub3 = NqualSub3InView(idxSub3);
+
+pctSub3 = nan(size(allSub3));
+populated = allSub3 > 0;
+pctSub3(populated) = 100 * qualSub3(populated) ./ allSub3(populated);
+
+% The qualified science population must be a subset of both parent groups.
+tol = 1e-12 * max(1, max(NinView(:)));
+assert(all(NqualSub3InView <= Nsub3InView + tol) && ...
+    all(NqualSub3InView <= NqualInView(:) + tol) && ...
+    all(Nsub3InView <= NinView(:) + tol), ...
+    'Sub-3 cm occupancy exceeds its parent population.');
+
+figure('Color','w','Name','Science-size debris over the reference orbit');
+tiledlayout(2,1,'TileSpacing','compact','Padding','compact');
+
+ax1 = nexttile;
+plot(uPlotSub3, allSub3, '--', 'LineWidth',1.5);
+hold on
+plot(uPlotSub3, qualSub3, '-', 'LineWidth',1.8);
+ylabel('Expected objects in FOV');
+title('Science-size debris in view, 1 \leq D < 3 cm');
+legend('All science-size debris','Sensor-qualified science-size debris', ...
+    'Location','best');
+grid on
+
+ax2 = nexttile;
+plot(uPlotSub3, pctSub3, 'LineWidth',1.8);
+ylabel('Qualified fraction (%)');
+xlabel('Spacecraft argument of latitude (deg)');
+title('Fraction of the science-size population that qualifies');
+grid on
+
+linkaxes([ax1 ax2],'x');
+xlim([0 360]);
+xticks(ax1,0:45:360);
+xticks(ax2,0:45:360);
+set([ax1 ax2],'Color','w','XColor','k','YColor','k');
+
 %% Diagnose the high-latitude dips
 % Fraction of modeled in-view debris that passes Hunter's sensor threshold.
 qualFraction = NqualInView(:) ./ NinView(:);
@@ -704,30 +753,219 @@ if hasRate
     fprintf('Expected missed detections: %.4g\n', sum(lostDetections));
 end
 
-% Plot the potential observing opportunity, including what is lost during contact.
-figure('Color','w','Name','Qualified debris and downlink windows');
-ax = axes;
-hold(ax,'on');
-yTop = 1.08*max(nQual);
-if yTop <= 0, yTop = 1; end
+%% Ten-day exposure using one reference orbit of debris occupancy
+% Reference inputs from the one-orbit debris calculation:
+%   out, cfg, uDeg, NqualInView, NqualSub3InView
+%
+% The two occupancy columns below are [all qualified, sub-3 cm qualified].
+% Both are expected objects in the FOV. Integration gives object-seconds.
 
-for k = 1:nWindows
-    band = patch(ax, [uStart(k) uEnd(k) uEnd(k) uStart(k)], ...
-        [0 0 yTop yTop], [0.95 0.66 0.28], ...
-        'FaceAlpha',0.30,'EdgeColor','none', ...
-        'DisplayName','Downlink / payload off');
-    if k > 1, band.HandleVisibility = 'off'; end
+missionDuration_s = 10 * 86400;
+
+%% 1. Build a periodic occupancy profile from the reference orbit
+refAngle = mod(uDeg(:), 360);
+refOccupancy = [NqualInView(:), NqualSub3InView(:)];
+
+assert(numel(refAngle) == size(refOccupancy,1), ...
+    'Expected one reference angle for each occupancy sample.');
+assert(all(isfinite(refAngle)) && all(isfinite(refOccupancy),'all'), ...
+    'Reference angles and occupancy must be finite.');
+
+% Sort by angle. Average any exact duplicate phases, such as 0 and 360 deg.
+[phaseDeg, ~, phaseGroup] = unique(refAngle);
+profile = [accumarray(phaseGroup, refOccupancy(:,1), [], @mean), ...
+           accumarray(phaseGroup, refOccupancy(:,2), [], @mean)];
+
+% Confirm the reference samples cover a full revolution without a large gap.
+phaseGaps = diff([phaseDeg; phaseDeg(1) + 360]);
+assert(numel(phaseDeg) >= 3 && max(phaseGaps) < 3*median(phaseGaps), ...
+    'Check that uDeg contains one fully sampled reference orbit.');
+
+% Extend across the ascending node for continuous interpolation at 0/360 deg.
+phasePeriodic = [phaseDeg(end)-360; phaseDeg; phaseDeg(1)+360];
+profilePeriodic = [profile(end,:); profile; profile(1,:)];
+
+%% 2. Propagate enough whole orbits to cover exactly ten days
+referenceSpan_s = out.t(end) - out.t(1);
+assert(referenceSpan_s > 0, 'Reference orbit duration must be positive.');
+
+nMissionOrbits = ceil(missionDuration_s / referenceSpan_s);
+missionOut = propagate(cfg, nMissionOrbits);
+
+% A propagator can omit the final endpoint from its output grid.
+if missionOut.t(end) - missionOut.t(1) < missionDuration_s
+    nMissionOrbits = nMissionOrbits + 1;
+    missionOut = propagate(cfg, nMissionOrbits);
 end
 
-plot(ax,uContinuous,nQual,'LineWidth',1.7,'Color',[0.10 0.35 0.65], ...
-    'DisplayName','Qualified objects in FOV');
-xlim(ax,[uContinuous(1) uContinuous(end)]);
-ylim(ax,[0 yTop]);
-ticks = (45*ceil(uContinuous(1)/45)):45:(45*floor(uContinuous(end)/45));
-xticks(ax,ticks);
-xticklabels(ax,string(mod(ticks,360)));
-xlabel(ax,'Spacecraft argument of latitude (deg)');
-ylabel(ax,'Expected qualified objects in FOV');
-title(ax,'Qualified debris opportunities during downlink','Color','k');
-ax.Color = 'w'; ax.XColor = 'k'; ax.YColor = 'k';
-grid(ax,'on'); legend(ax,'Location','best');
+tProp = missionOut.t(:);
+tStart = tProp(1);
+tStop = tStart + missionDuration_s;
+assert(all(diff(tProp) > 0) && tProp(end) >= tStop, ...
+    'Propagated timestamps must increase and cover the ten-day interval.');
+
+%% 3. Recover mission argument of latitude from the propagated states
+% Same ascending-node convention as the existing reference-orbit plot.
+rHatMission = missionOut.r ./ vecnorm(missionOut.r, 2, 1);
+hHatMission = missionOut.hvec ./ vecnorm(missionOut.hvec, 2, 1);
+
+nodeMission = [-hHatMission(2,:); hHatMission(1,:); zeros(1,numel(tProp))];
+nodeMission = nodeMission ./ vecnorm(nodeMission, 2, 1);
+quarterMission = cross(hHatMission, nodeMission, 1);
+
+phaseProp = atan2(sum(rHatMission .* quarterMission, 1), ...
+                  sum(rHatMission .* nodeMission, 1)).';
+phaseProp = rad2deg(unwrap(phaseProp));
+
+%% 4. Get actual ten-day contact and pointing windows
+% downlinkTimes already adds the pointing buffers and merges overlaps.
+missionDL = downlinkTimes(missionOut, cfg);
+missionDL(:,1) = max(missionDL(:,1), tStart);
+missionDL(:,2) = min(missionDL(:,2), tStop);
+missionDL = missionDL(missionDL(:,2) > missionDL(:,1), :);
+
+%% 5. Evaluate occupancy and integrate exposure
+% Include every reference-profile breakpoint crossed during the mission.
+% This preserves narrow peaks and dips even when the mission timestamps
+% fall at different phases than the reference-orbit timestamps.
+assert(all(diff(phaseProp) > 0), ...
+    'Expected increasing unwrapped argument of latitude.');
+
+firstRev = floor(phaseProp(1)/360) - 1;
+lastRev  = ceil(phaseProp(end)/360) + 1;
+phaseBreaks = reshape(phaseDeg + 360*(firstRev:lastRev), [], 1);
+phaseBreaks = phaseBreaks(phaseBreaks > phaseProp(1) & ...
+                          phaseBreaks < phaseProp(end));
+tBreaks = interp1(phaseProp, tProp, phaseBreaks, 'linear');
+
+% Include the exact day-10 endpoint and each buffered downtime boundary.
+tMission = unique([tStart; tStop; ...
+                   tProp(tProp > tStart & tProp < tStop); ...
+                   tBreaks(tBreaks > tStart & tBreaks < tStop); ...
+                   missionDL(:)]);
+
+uMission = mod(interp1(tProp, phaseProp, tMission, 'linear'), 360);
+nMission = interp1(phasePeriodic, profilePeriodic, uMission, 'linear');
+
+% Cumulative integral permits a lookup at each downtime boundary.
+cumExposure = cumtrapz(tMission, nMission, 1);
+totalExposure = cumExposure(end,:);
+lostExposure = zeros(1,2);
+
+if ~isempty(missionDL)
+    atStart = interp1(tMission, cumExposure, missionDL(:,1), 'linear');
+    atEnd   = interp1(tMission, cumExposure, missionDL(:,2), 'linear');
+    lostExposure = sum(atEnd - atStart, 1);
+end
+
+availableExposure = totalExposure - lostExposure;
+lostPct = nan(1,2);
+positive = totalExposure > 0;
+lostPct(positive) = 100 * lostExposure(positive) ./ totalExposure(positive);
+
+missionExposureReport = table( ...
+    ["1 <= D < 5 cm"; "1 <= D < 3 cm"], ...
+    totalExposure(:), lostExposure(:), availableExposure(:), lostPct(:), ...
+    'VariableNames', {'DiameterBand','Total_object_s','Lost_object_s', ...
+                      'Available_object_s','ExposureLost_pct'});
+
+downtime_s = sum(missionDL(:,2) - missionDL(:,1));
+fprintf('\nTen-day analysis using %d propagated whole orbits.\n', nMissionOrbits);
+fprintf('Buffered downtime: %.1f min (%.2f%% of mission time).\n', ...
+    downtime_s/60, 100*downtime_s/missionDuration_s);
+disp(missionExposureReport);
+
+%% Figure 7: qualified debris during an actual TrollSat contact
+% Reuses missionOut, missionDL, tMission, nMission, tProp, and phaseProp
+% from the ten-day analysis. No debris calculations are repeated.
+
+st = stations();
+disp(struct2table(st(:)));  % Confirm enabled order: Svalbard, TrollSat.
+trollIdx = 2;
+
+% Use raw station access to select an orbit with an actual radio contact.
+% downlinkTimes returns the corresponding payload-off windows separately.
+[trollDL, trollContacts] = downlinkTimes(missionOut, cfg, st(trollIdx));
+rawContact = trollContacts{1};
+aos = rawContact.aos(:);
+los = rawContact.los(:);
+aos(isnan(aos)) = tProp(1);
+los(isnan(los)) = tProp(end);
+
+% Choose the first contact whose midpoint falls in a complete mission orbit.
+% Count revolutions from the initial propagated phase.
+contactMid = (aos + los)/2;
+midPhase = interp1(tProp, phaseProp, contactMid, 'linear');
+orbitIndex = floor((midPhase - phaseProp(1))/360);  % zero-based
+orbitStartPhase = phaseProp(1) + 360*orbitIndex;
+endMissionPhase = interp1(tProp, phaseProp, tMission(end), 'linear');
+
+pick = find(los > aos & contactMid >= tMission(1) & ...
+    orbitStartPhase + 360 <= endMissionPhase, 1, 'first');
+
+if isempty(pick)
+    fprintf(['Figure 7: no TrollSat contact found on a complete orbit ' ...
+        'within the ten-day interval.\n']);
+else
+    phase0 = orbitStartPhase(pick);
+    orbitTimes = interp1(phaseProp, tProp, [phase0, phase0+360], 'linear');
+    ta = orbitTimes(1);
+    tb = orbitTimes(2);
+
+    % Include exact orbit boundaries and reuse the full-population profile.
+    tt = [ta; tMission(tMission > ta & tMission < tb); tb];
+    uu = interp1(tProp, phaseProp, tt, 'linear') - phase0 + mod(phase0,360);
+    yy = interp1(tMission, nMission(:,1), tt, 'linear');
+    yTop = 1.08*max(yy);
+    if yTop <= 0, yTop = 1; end
+
+    fig = figure(7);
+    clf(fig);
+    set(fig,'Color','w','Name','Qualified debris and TrollSat contact');
+    ax = axes('Parent',fig);
+    hold(ax,'on');
+
+    % Draw each station's downtime in orange and label it by station name.
+    % st(1) = KSAT Svalbard and st(trollIdx) = KSAT TrollSat.
+    svalbardDL = downlinkTimes(missionOut, cfg, st(1));
+    windowSets = {svalbardDL, trollDL};
+    stationNames = {'KSAT Svalbard', 'KSAT TrollSat'};
+    orange = [0.95 0.66 0.28];
+
+    for j = 1:numel(windowSets)
+        windows = windowSets{j};
+        for k = 1:size(windows,1)
+            left  = max(ta, windows(k,1));
+            right = min(tb, windows(k,2));
+            if right <= left, continue; end
+
+            span = interp1(tProp, phaseProp, [left right], 'linear') ...
+                - phase0 + mod(phase0,360);
+
+            patch(ax, span([1 2 2 1]), [0 0 yTop yTop], orange, ...
+                'FaceAlpha',0.30, 'EdgeColor','none', ...
+                'HandleVisibility','off');
+
+            text(ax, mean(span), 0.95*yTop, stationNames{j}, ...
+                'HorizontalAlignment','center', 'VerticalAlignment','top', ...
+                'Color','k', 'FontWeight','bold', 'HandleVisibility','off');
+        end
+    end
+
+    plot(ax,uu,yy,'LineWidth',1.7,'Color',[0.10 0.35 0.65], ...
+        'DisplayName','Qualified objects in FOV');
+    xlim(ax,[uu(1) uu(end)]);
+    ylim(ax,[0 yTop]);
+    ticks = (45*ceil(uu(1)/45)):45:(45*floor(uu(end)/45));
+    xticks(ax,ticks);
+    xticklabels(ax,string(mod(ticks,360)));
+    xlabel(ax,'Spacecraft argument of latitude (deg)');
+    ylabel(ax,'Expected qualified objects in FOV');
+    title(ax,sprintf('Qualified debris during TrollSat contact | Orbit %d', ...
+        orbitIndex(pick)+1));
+    grid(ax,'on');
+    legend(ax,'Location','best');
+
+    fprintf('Selected TrollSat contact: orbit %d, peak elevation %.1f deg.\n', ...
+        orbitIndex(pick)+1, rawContact.elMax(pick));
+end
