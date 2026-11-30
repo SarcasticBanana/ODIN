@@ -17,6 +17,30 @@ tSteadyState = 1;
 [~,steadyState] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, 0, tSteadyState, steadyStateUps, true, "steady_state");
 
 %%
+figure;
+histogram(ts(ts<=100),"NumBins",100,"Normalization","pdf");
+xlim([0 10]);
+%%
+discretize(ts,100);
+
+pdfCol   = p_v_qual(:, it);          % or p_v_all(:, it)
+probs    = pdfCol .* dv;
+% Sample bin indices, then draw uniformly inside each selected bin
+% Keep only bins large enough to advance the CDF in double precision
+activeBins = find(probs > eps(sum(probs)));
+activeProbs = probs(activeBins);
+activeProbs = activeProbs / sum(activeProbs);   % renormalize to exact 1
+
+cdfEdges = [0; cumsum(activeProbs)];
+cdfEdges(end) = 1;
+
+localIdx = discretize(rand(1), cdfEdges);
+binIdx   = activeBins(localIdx);
+
+vSamples = vBins(binIdx)' + rand(1) .* dv(binIdx)
+
+
+%%
 N = 6;
 
 % odd indices are x=0, y=any (with pos x vel)
