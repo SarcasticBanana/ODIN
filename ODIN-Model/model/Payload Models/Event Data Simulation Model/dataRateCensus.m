@@ -71,6 +71,13 @@ noisefilelist = dir("model/Payload Models/Event Data Simulation Model/censusNois
 steadyStateData.t = tCenters;
 steadyStateData.bps = bps;
 %%
+figure("Position",[0.5 0.5 12 5]);
+plot(tCenters,bps/1e6);
+grid on; box on;
+xlabel("Time (s)");
+ylabel("Data Rate (Mbps)");
+exportgraphics(gcf,"model/Payload Models/Event Data Simulation Model/noiseWarmupTime.pdf","ContentType","vector");
+%%
 % plot(steadyStateData.t,steadyStateData.bps/1e6);
 for i=1:length(filelist)
     regex = regexp(filelist(i).name,"_x(.+)_y(.+)_vx(.+)_vy(.+)_tsim(.+).txt",'tokens');
@@ -221,6 +228,7 @@ function [binCenters,bps] = fitDataRate(nx,ny,tBin,filename)
     % tBin = 0.5;
     binCenters = tBin/2:tBin:times(end)-tBin/2;
     binStarts = 0:tBin:times(end)-tBin;
+    bps = zeros(numel(binStarts),1);
     for i=1:numel(binStarts)
         xTimes = times(times>binStarts(i) & times<binStarts(i)+tBin);
         yNs = 1:numel(xTimes);
