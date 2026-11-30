@@ -42,39 +42,12 @@ zlabel("Number of Debris");
 title("Debris Count at Declination and Altitude");
 disp(['Counted ',num2str(round(sum(debrisCounts))),' total debris']);
 
-%% reformat data into 2d matrix and plot over altitudes
-close all;
 altUniq = unique(alts);
 decUniq = unique(decs);
 nAlts = numel(altUniq);
 nDecs = numel(decUniq);
 debrisCounts2d = reshape(debrisCounts,[nDecs, nAlts]); % rows are declinations, cols are altitudes
 debrisDens2d = reshape(dens,[nDecs, nAlts]); % rows are declinations, cols are altitudes
-
-% figure;
-% countPlt = plot(rad2deg(decUniq),debrisCounts2d(:,1),'b');
-% ylim([0 max(debrisCounts)]);
-% ylabel("Debris Counts");
-% 
-% yyaxis right;
-% densPlt = plot(rad2deg(decUniq),debrisDens2d(:,1),'m');
-% ylim([0 max(dens)]);
-% ylabel("Spatial Density (1/km^3)");
-% 
-% xlim([-90 90]);
-% xlabel("Declination (deg)");
-% 
-% ax = gca;
-% ax.YAxis(1).Color = [0 0 1];
-% ax.YAxis(2).Color = [1 0 1];
-% 
-% for i=2:nAlts
-%     countPlt.YData = debrisCounts2d(:,i);
-%     densPlt.YData = debrisDens2d(:,i);
-%     title(sprintf("Debris Frequency at %i km",altUniq(i)));
-%     pause(0.25);
-%     drawnow limitrate
-% end
 
 %% calculate inclination distribution
 nIncs = 1000;
@@ -157,54 +130,13 @@ function rho = densModel2D(theta, altVec, incs, dinc, K)
     rho = sum(K .* reshape(winc2D, [numel(altVec), 1, numel(incs)]), 3) * dinc;
 end
 
-%% plot inclination distribution for each altitude
-close all;
-figure;
-for i=1:nAlts
-    countsSing = debrisCounts2d(:,i);
-    densSing = debrisDens2d(:,i);
-
-    % decPDF = 1/(2*pi)*ones(1,nDecs); % use uniform for pdf
-    % decPDF = countsSing/trapz(decUniq,countsSing); % use debris counts for pdf
-    decPDF = densSing/trapz(decUniq,densSing); % use debris density for pdf
-
-    % compute CDF for sampling
-    decCDF = cumtrapz(decUniq,decPDF);
-    N = 1e6;
-    
-    % sample declinations (pdf) and argument of latitudes (uniform)
-    decSamples = interp1(decCDF, decUniq, rand(N,1), 'linear');
-    randU = rand(N,1)*2*pi;
-    
-    % inclination of debris given declination at a current arugment of latitude
-    % inc = asin(sin(dec)/sin(u))
-    decOU = sin(decSamples)./sin(randU);
-    decOU(decOU>1 | decOU<-1) = nan;
-    decSamples(decOU>1 | decOU<-1) = nan;
-    randU(decOU>1 | decOU<-1) = nan;
-    incSamples = asin(decOU);
-    
-    % group inclinations into bins and calculate centers and counts
-    % (to make sure aligns with decUniq)
-    % histogram(incs,'BinWidth',5*pi/180);
-    [incCounts(:,i), edges] = histcounts(incSamples,'BinWidth',5*pi/180);
-    incCenters = edges(1:end-1)+2.5*pi/180;
-    % pdf should just be the normalized counts distribution
-    incPDF(:,i) = incCounts(:,i)/trapz(incCenters,incCounts(:,i));
-
-    plot(rad2deg(incCenters),incPDF(:,i));
-    xlim([-90 90]);
-    ylim([0 0.5]);
-    title(sprintf("Debris Frequency at %i km",altUniq(i)));
-    xlabel("Inclination (deg)");
-    ylabel("pdf");
-    pause(0.5);
-    drawnow limitrate;
-end
-
 %% observed relative velocity and slant ranges from spacecraft position (over time) (hella optimized)
+clearvars -except alts decs debrisDens2d thetaHat incs nIncs decUniq
+doQualify = true;   % Toggle sensor qualification & transverse-speed math
+
 cfg = config();
 cfg.h = 600;
+cfg.ode.dtOut = 60;
 nOrbit = 1;
 out = propagate(cfg, nOrbit);
 N = length(out.t);
@@ -225,8 +157,10 @@ etas = etas(1:end-1) + deta/2;
 rawSensorData = readtable("Sensor_Residence_Time_Trade 3.csv");
 Rs = unique(rawSensorData.SlantRange_km);
 
-sizeFile = "\studies\debrisDetection\MASTER_Data\altsize_ODIN_2024_D010_070_t.txt";
-qualify = buildDebrisQualification(sizeFile, rawSensorData);
+if doQualify
+    sizeFile = "\studies\debrisDetection\MASTER_Data\altsize_ODIN_2024_D010_070_t.txt";
+    qualify = buildDebrisQualification(sizeFile, rawSensorData);
+end
 
 dR = (circshift(Rs, -1) - circshift(Rs, 1)) / 2;
 dR(1) = dR(2);
@@ -240,6 +174,7 @@ QRTN = [xRTN yRTN bRTN];
 nXi  = numel(xis);
 nEta = numel(etas);
 nR   = numel(Rs);
+nFOV = nXi * nEta;
 
 [xiGrid, etaGrid] = ndgrid(xis, etas);               % [nXi x nEta]
 tanA = tan(alpha);
@@ -249,13 +184,17 @@ denom2D = sqrt(1 + (xiGrid.^2 + etaGrid.^2) * tanA^2);
 usens = cat(3, xiGrid * tanA, etaGrid * tanA, ones(nXi, nEta)) ./ denom2D;
 usens = permute(usens, [3, 1, 2]);
 uRTN  = pagemtimes(QRTN, usens);
-uRTN_mat = reshape(uRTN, [3, nXi * nEta]);
+uRTN_mat = reshape(uRTN, [3, nFOV]);
 
 % Differential volume dV: [nXi x nEta x nR]
 Rgrid3 = reshape(Rs, [1, 1, nR]);
 Rgrid4 = reshape(Rs, [1, 1, 1, nR]);
 angFactor2D = (tanA^2) ./ (denom2D.^4);
 dV = angFactor2D .* (Rgrid3.^2) .* reshape(dR, [1, 1, nR]) * dxi * deta;
+
+% Spatial index maps for fast lookup after masking: [nXi x nEta x nR]
+rIdx3   = repmat(reshape(1:nR,   [1, 1, nR]),   [nXi, nEta, 1]);
+fovIdx3 = repmat(reshape(1:nFOV, [nXi, nEta]),  [1, 1, nR]);
 
 % Interpolant built once outside the time loop (transposed to ndgrid format)
 densInterp = griddedInterpolant(altsmesh', decsmesh', debrisDens2d', 'linear', 'none');
@@ -270,10 +209,10 @@ mu_h   = params(4, :);
 sig_h  = params(5, :);
 
 % Precompute inclination-side terms once outside the orbit loop
-G_i     = exp(-0.5 * ((incs(:) - mu_i) ./ sig_i).^2); % [nIncs x nLobes]
-incs4   = reshape(incs, [1, 1, 1, nIncs]);            % [1 x 1 x 1 x nIncs]
-sinInc4 = sin(incs4);                                 % [1 x 1 x 1 x nIncs]
-cosInc4 = cos(incs4);                                 % [1 x 1 x 1 x nIncs]
+G_i    = exp(-0.5 * ((incs(:) - mu_i) ./ sig_i).^2); % [nIncs x nLobes]
+incRow = incs(:)';                                   % [1 x nIncs]
+sinInc = sin(incRow);                                % [1 x nIncs]
+cosInc = cos(incRow);                                % [1 x nIncs]
 
 % Define velocity [km/s] bin edges
 vBins  = 0:0.25:16;
@@ -281,28 +220,28 @@ dv     = diff(vBins(:));             % [nVBins x 1]
 nVBins = numel(vBins) - 1;
 
 % Preallocate outputs
-p_vrel           = zeros(nVBins, nR, N);
-NqualHistory     = zeros(nVBins, nR, N); % qualified objects per speed-range bin
-NinView          = zeros(N, 1);          % all 1-5 cm objects before qualification
-NqualInView      = zeros(N, 1);          % qualified objects in view (all speeds)
+p_vrel              = zeros(nVBins, nR, N);
+p_v_all             = zeros(nVBins, N);
+NinView             = zeros(N, 1);
 Nsub3InView     = zeros(N, 1);           % All modeled 1 <= D < 3 cm objects in FOV
-NqualSub3InView = zeros(N, 1);           % Sensor-qualified subset of those objects
-NqualOutsideBins = zeros(N, 1);          % qualified weight outside vBins limits
+meanRange_km        = nan(N, 1);
+polarEdgeVolume_km3 = zeros(N, 1);
 
-% Precompute slant-range bin index matching [nXi x nEta x nR x nIncs]
-rIdx4 = repmat(reshape(1:nR, [1, 1, nR, 1]), [nXi, nEta, 1, nIncs]);
+if doQualify
+    p_v_qual         = zeros(nVBins, N);
+    NqualHistory     = zeros(nVBins, nR, N);
+    NqualInView      = zeros(N, 1);
+    NqualOutsideBins = zeros(N, 1);
+    NqualSub3InView = zeros(N, 1);           % Sensor-qualified subset of those objects
+    meanVperp_km_s   = nan(N, 1);
+    p_crossing       = zeros(N, 1);
+end
 
-stopToc = 0;
 totalToc = 0;
 
-% Pre-allocate for diagnostic check
-% Population-weighted means for all modeled 1–5 cm debris in view.
-% NaN means the sample has no modeled population from which to form a mean.
-meanRange_km   = nan(N,1);
-meanVperp_km_s = nan(N,1);
-
 for it = 1:N
-    fprintf("looking at step %02i/%i (%i%%, %.1fs left)\n",it,N,round(100*it/N),totalToc/(it/N) - totalToc)
+    fprintf("looking at step %02i/%i (%i%%, %.1fs left)\n", ...
+        it, N, round(100*it/N), totalToc/(it/N) - totalToc)
     tic;
 
     rSC = out.r(:,it);
@@ -314,8 +253,9 @@ for it = 1:N
     QECI    = [RhatECI TECI NECI];
 
     % Rotate all FOV unit rays into ECI and scale by slant range: [3 x nXi x nEta x nR]
-    uECI    = reshape(QECI * uRTN_mat, [3, nXi, nEta]);
-    robsECI = rSC + uECI .* Rgrid4;
+    uECI_mat = QECI * uRTN_mat;
+    uECI     = reshape(uECI_mat, [3, nXi, nEta]);
+    robsECI  = rSC + uECI .* Rgrid4;
 
     % Geocentric norm, altitude, and declination: [nXi x nEta x nR]
     robsNorm = reshape(vecnorm(robsECI, 2, 1), [nXi, nEta, nR]);
@@ -323,118 +263,172 @@ for it = 1:N
     sinDec   = max(-1, min(1, reshape(robsECI(3,:,:,:), [nXi, nEta, nR]) ./ robsNorm));
     decobs   = asin(sinDec);
 
-    %Diagnostic check for debris-cell declinations actually reached
+    % Diagnostic check for debris-cell declinations actually reached
     inAltitude = hobsECI >= 605 & hobsECI <= 995;
     polarEdgeVolume_km3(it) = sum(dV(inAltitude & abs(decobs) > max(decUniq)));
 
     % Volumetric cell weight w: [nXi x nEta x nR] (zero outside shell)
     dens = densInterp(hobsECI, decobs);
-    dens(isnan(dens) | hobsECI < 605 | hobsECI > 995) = 0;
+    dens(isnan(dens) | ~inAltitude) = 0;
     w = dens .* dV;
 
-    % Local orthonormal basis at each cell: [3 x nXi x nEta x nR]
-    alphaobs  = atan2(robsECI(2,:,:,:), robsECI(1,:,:,:));
-    ehatr     = robsECI ./ reshape(robsNorm, [1, nXi, nEta, nR]);
-    ehatphi   = [-sin(alphaobs); cos(alphaobs); zeros(size(alphaobs))];
-    ehattheta = cross(ehatphi, ehatr, 1);
+    % --- Mask to active (w > 0) cells BEFORE expanding across inclination ---
+    active = w > 0;
+    if any(active, 'all')
+        nAct      = nnz(active);
+        w_act     = w(active);                                  % [nAct x 1]
+        h_act     = hobsECI(active);                            % [nAct x 1]
+        dec_act   = decobs(active);                             % [nAct x 1]
+        rNorm_act = robsNorm(active);                           % [nAct x 1]
+        rIdx_act  = rIdx3(active);                              % [nAct x 1]
 
-    % Circular debris speed and horizontal components: [nXi x nEta x nR x nIncs]
-    vdeb   = sqrt(cfg.mu ./ robsNorm);
-    ratio  = cosInc4 ./ cos(decobs);
-    veast  = vdeb .* ratio;
-    vnorth = vdeb .* sqrt(max(0, 1 - ratio.^2));
+        robs_mat = reshape(robsECI, [3, nFOV * nR]);
+        robs_act = robs_mat(:, active);                         % [3 x nAct]
 
-    % Debris and relative velocity in ECI (both branches): [3 x nXi x nEta x nR x nIncs]
-    veast5  = reshape(veast,  [1, nXi, nEta, nR, nIncs]);
-    vnorth5 = reshape(vnorth, [1, nXi, nEta, nR, nIncs]);
+        % Local orthonormal basis on active cells: [3 x nAct]
+        alpha_act     = atan2(robs_act(2,:), robs_act(1,:));
+        ehatr_act     = robs_act ./ reshape(rNorm_act, [1, nAct]);
+        ehatphi_act   = [-sin(alpha_act); cos(alpha_act); zeros(1, nAct)];
+        ehattheta_act = cross(ehatphi_act, ehatr_act, 1);
 
-    vdebECI_asc  = veast5 .* ehatphi + vnorth5 .* ehattheta;
-    vdebECI_desc = veast5 .* ehatphi - vnorth5 .* ehattheta;
+        % Circular debris speed and horizontal components: [nAct x nIncs]
+        vdeb_act = sqrt(cfg.mu ./ rNorm_act);
+        ratio    = cosInc ./ cos(dec_act);
+        veast    = vdeb_act .* ratio;
+        vnorth   = vdeb_act .* sqrt(max(0, 1 - ratio.^2));
 
-    vrelECI_asc  = vdebECI_asc  - vsc;
-    vrelECI_desc = vdebECI_desc - vsc;
+        % Debris and relative velocity in ECI (both branches): [3 x nAct x nIncs]
+        veast3       = reshape(veast,  [1, nAct, nIncs]);
+        vnorth3      = reshape(vnorth, [1, nAct, nIncs]);
+        vrelECI_asc  = (veast3 .* ehatphi_act + vnorth3 .* ehattheta_act) - vsc;
+        vrelECI_desc = (veast3 .* ehatphi_act - vnorth3 .* ehattheta_act) - vsc;
 
-    % Full N-D conditional inclination distribution p(i | h, dec): [nXi x nEta x nR x nIncs]
-    G_h  = exp(-0.5 * ((hobsECI(:) - mu_h) ./ sig_h).^2);          % [(nXi*nEta*nR) x nLobes]
-    winc = reshape(c0 + G_h * (As .* G_i)', [nXi, nEta, nR, nIncs]);
+        % Conditional inclination distribution p(i | h, dec): [nAct x nIncs]
+        G_h  = exp(-0.5 * ((h_act - mu_h) ./ sig_h).^2);        % [nAct x nLobes]
+        winc = c0 + G_h * (As .* G_i)';                         % [nAct x nIncs]
 
-    diffSin2 = sinInc4.^2 - sin(decobs).^2;
-    K_full   = zeros(size(diffSin2));
-    Kmask    = sinInc4 > abs(sin(decobs));
-    K_full(Kmask) = 1 ./ sqrt(max(1e-4, diffSin2(Kmask)));
+        diffSin2 = sinInc.^2 - sin(dec_act).^2;
+        K_act    = zeros(nAct, nIncs);
+        Kmask    = sinInc > abs(sin(dec_act));
+        K_act(Kmask) = 1 ./ sqrt(max(1e-4, diffSin2(Kmask)));
 
-    q   = K_full .* winc;
-    p_i = q ./ sum(q, 4);
-    p_i(isnan(p_i)) = 0;
+        q   = K_act .* winc;
+        p_i = q ./ sum(q, 2);
+        p_i(isnan(p_i)) = 0;
 
-    % Branch weights and scalar relative speeds: [nXi x nEta x nR x nIncs]
-    w_branch     = 0.5 * w .* p_i;
-    vrelMag_asc  = reshape(vecnorm(vrelECI_asc,  2, 1), [nXi, nEta, nR, nIncs]);
-    vrelMag_desc = reshape(vecnorm(vrelECI_desc, 2, 1), [nXi, nEta, nR, nIncs]);
+        % Branch weights and scalar relative speeds: [nAct x nIncs]
+        w_branch     = 0.5 * w_act .* p_i;
+        vrelMag_asc  = reshape(vecnorm(vrelECI_asc,  2, 1), [nAct, nIncs]);
+        vrelMag_desc = reshape(vecnorm(vrelECI_desc, 2, 1), [nAct, nIncs]);
 
-    % Angular velocity of camera fixed in RTN [rad/s] and frame-rotation velocity [km/s]
-    omegaECI    = cross(rSC, vsc) / dot(rSC, rSC);
-    omegaOnRays = repmat(omegaECI, [1, nXi, nEta]);
-    vFrame      = cross(omegaOnRays, uECI, 1) .* Rgrid4;
+        % Keep only nonzero-weight (cell, inclination) pairs
+        nz = w_branch > 0;
+        if any(nz, 'all')
+            [actRow, ~] = find(nz);
+            vAll = [vrelMag_asc(nz);  vrelMag_desc(nz)];
+            rAll = [rIdx_act(actRow); rIdx_act(actRow)];
+            wAll = [w_branch(nz);     w_branch(nz)];
 
-    % Vectorized apparent sky-plane (transverse) speed [km/s]: [nXi x nEta x nR x nIncs]
-    vAppAsc    = vrelECI_asc  - vFrame;
-    vParAsc    = sum(uECI .* vAppAsc, 1);
-    vPerp_asc  = reshape(sqrt(max(0, sum(vAppAsc.^2, 1)  - vParAsc.^2)),  [nXi, nEta, nR, nIncs]);
+            NinView(it)      = sum(wAll);
+            meanRange_km(it) = dot(wAll, Rs(rAll)) / NinView(it);
 
-    vAppDesc   = vrelECI_desc - vFrame;
-    vParDesc   = sum(uECI .* vAppDesc, 1);
-    vPerp_desc = reshape(sqrt(max(0, sum(vAppDesc.^2, 1) - vParDesc.^2)), [nXi, nEta, nR, nIncs]);
+            vIdx    = discretize(vAll, vBins);
+            ok      = ~isnan(vIdx);
+            binSubs = [vIdx(ok), rAll(ok)];
+            if any(binSubs~=fix(binSubs),'all'); keyboard; end
 
-    % Keep only nonzero-weight entries (already filtered to the 605-995 km shell)
-    nz = w_branch > 0;
-    if any(nz, 'all')
-        vAll = [vrelMag_asc(nz); vrelMag_desc(nz)];
-        rAll = [rIdx4(nz);       rIdx4(nz)];
-        wAll = [w_branch(nz);    w_branch(nz)];
+            N_vr = accumarray(binSubs, wAll(ok), [nVBins, nR], @sum, 0);
 
-        % Map each retained sample back to its spatial cell for altitude
-        branchIdx = find(nz);
-        cellIdx   = mod(branchIdx - 1, numel(hobsECI)) + 1;
-        altAll    = [hobsECI(cellIdx); hobsECI(cellIdx)];
+            % Conditional PDF p(v_rel | R, t) and marginal PDF p(v_rel | t)
+            pdf_it = N_vr ./ (sum(N_vr, 1) .* dv);
+            pdf_it(isnan(pdf_it)) = 0;
+            p_vrel(:,:,it) = pdf_it;
 
-        speedForSensor = [vPerp_asc(nz); vPerp_desc(nz)];
+            N_v = sum(N_vr, 2);
+            if sum(N_v) > 0
+                p_v_all(:, it) = N_v ./ (sum(N_v) * dv);
+            end
 
-        [pSizeQual, pQualSub3, pAllSub3] = qualify(altAll, rAll, speedForSensor);
+            if doQualify
+                % Camera-frame rotation velocity on active cells: [3 x nAct]
+                uECI_act   = uECI_mat(:, fovIdx3(active));
+                R_act      = reshape(Rs(rIdx_act), [1, nAct]);
+                omegaECI   = cross(rSC, vsc) / dot(rSC, rSC);
+                vFrame_act = cross(repmat(omegaECI, [1, nAct]), uECI_act, 1) .* R_act;
 
-        wQual = wAll .* pSizeQual;       % Existing full-population calculation
-        Nsub3InView(it)     = dot(wAll, pAllSub3);
-        NqualSub3InView(it) = dot(wAll, pQualSub3);
+                % Apparent transverse speed [km/s]: [nAct x nIncs]
+                vAppAsc    = vrelECI_asc  - vFrame_act;
+                vParAsc    = sum(uECI_act .* vAppAsc, 1);
+                vPerp_asc  = reshape(sqrt(max(0, sum(vAppAsc.^2, 1)  - vParAsc.^2)),  [nAct, nIncs]);
 
-        % Expected objects in view before and after sensor qualification
-        NinView(it)     = sum(wAll);
-        NqualInView(it) = sum(wQual);
+                vAppDesc   = vrelECI_desc - vFrame_act;
+                vParDesc   = sum(uECI_act .* vAppDesc, 1);
+                vPerp_desc = reshape(sqrt(max(0, sum(vAppDesc.^2, 1) - vParDesc.^2)), [nAct, nIncs]);
 
-        % rAll contains range indices. Convert to physical slant range before averaging.
-        meanRange_km(it)   = dot(wAll, Rs(rAll))      / NinView(it);
-        meanVperp_km_s(it) = dot(wAll, speedForSensor) / NinView(it);
+                altAll         = [h_act(actRow); h_act(actRow)];
+                speedForSensor = [vPerp_asc(nz); vPerp_desc(nz)];
+                pSizeQual      = qualify(altAll, rAll, speedForSensor);
+                wQual = wAll .* pSizeQual;       % Existing full-population calculation
+                Nsub3InView(it)     = dot(wAll, pAllSub3);
+                NqualSub3InView(it) = dot(wAll, pQualSub3);
 
-        vIdx = discretize(vAll, vBins);
-        ok   = ~isnan(vIdx);
+                NqualInView(it)      = sum(wQual);
+                meanVperp_km_s(it)   = dot(wAll, speedForSensor) / NinView(it);
+                NqualOutsideBins(it) = sum(wQual(~ok));
 
-        % Accumulate across xi, eta, altitude, inclination, and asc/desc branches
-        binSubs  = [vIdx(ok), rAll(ok)];
-        N_vr     = accumarray(binSubs, wAll(ok),  [nVBins, nR], @sum, 0);
-        Nqual_vr = accumarray(binSubs, wQual(ok), [nVBins, nR], @sum, 0);
+                Nqual_vr = accumarray(binSubs, wQual(ok), [nVBins, nR], @sum, 0);
+                NqualHistory(:,:,it) = Nqual_vr;
 
-        NqualHistory(:,:,it) = Nqual_vr;
-        NqualOutsideBins(it) = sum(wQual(~ok));
-        fracQual_vr = Nqual_vr ./ N_vr;
-        fracQual_vr(N_vr == 0) = NaN;
+                Nqual_v = sum(Nqual_vr, 2);
+                if sum(Nqual_v) > 0
+                    p_v_qual(:, it) = Nqual_v ./ (sum(Nqual_v) * dv);
+                end
 
-        % Normalize along dim 1 (v_rel) to get p(v_rel | R, t)
-        pdf_it = N_vr ./ (sum(N_vr, 1) .* dv);
-        pdf_it(isnan(pdf_it)) = 0;
-        p_vrel(:,:,it) = pdf_it;
+                % rate of qualified crossings
+                NqualRate = sum(wQual.*speedForSensor./(2*Rs(rAll)*tan(alpha)));
+                % probability of qualified detection within bin
+                p_crossing(it) = 1-exp(-NqualRate*60);
+            end
+        end
     end
-    stopToc = toc;
-    totalToc = totalToc+stopToc;
+
+    totalToc = totalToc + toc;
 end
+
+%% relative velocities encountered over orbit
+decsc = atan2d(out.r(3,:),vecnorm(out.r(1:2,:)));
+figure; hold on;
+pvAllHist = histogram("BinEdges",vBins,"BinCounts",p_v_all(:,1));
+pvQualHist = histogram("BinEdges",vBins,"BinCounts",p_v_qual(:,1));
+legend("All Debris", "Qualified", "Location", "northwest");
+xlabel("Relative Velocity (km/s)");
+ylabel("pdf");
+ylim([0 1.53]);
+grid on; box on;
+for it=2:N
+    pause(0.1);
+    drawnow;
+    pvAllHist.BinCounts = p_v_all(:,it)';
+    pvQualHist.BinCounts = p_v_qual(:,it)';
+    title(sprintf("Time: %.0fs, Declination: %.2fdeg",out.t(it),decsc(it)));
+end
+
+%%
+pdfCol   = p_v_qual(:, it);          % or p_v_all(:, it)
+probs    = pdfCol .* dv;
+% Sample bin indices, then draw uniformly inside each selected bin
+% Keep only bins large enough to advance the CDF in double precision
+activeBins = find(probs > eps(sum(probs)));
+activeProbs = probs(activeBins);
+activeProbs = activeProbs / sum(activeProbs);   % renormalize to exact 1
+
+cdfEdges = [0; cumsum(activeProbs)];
+cdfEdges(end) = 1;
+
+localIdx = discretize(rand(1), cdfEdges);
+binIdx   = activeBins(localIdx);
+
+vSamples = vBins(binIdx)' + rand(1) .* dv(binIdx)
 
 %% Whole-orbit histogram and relative speed versus slant range animation
 % Rerun this section for playback with the completed histories in memory.
@@ -493,7 +487,6 @@ grid(ax,'on'); ax.Color='w'; ax.XColor='k'; ax.YColor='k';
 %     drawnow;
 %     pause(framePause_s);
 % end
-
 
 %% Qualified objects in the FOV versus spacecraft argument of latitude
 % Optional: replace [] with a logical vector aligned with out.t.

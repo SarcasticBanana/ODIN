@@ -55,6 +55,7 @@ if numel(los) < numel(aos)
 end
 
 K = numel(aos); % K: number of windows
+fprintf("contacted %s %i times\n",st.name,K);
 con.aos = aos; % con.aos: 1 x K acquisition times since sim start, NaN when the run starts in view [s]
 con.los = los; % con.los: 1 x K loss times since sim start, NaN when the run ends in view [s]
 con.elMax = zeros(1, K); % con.elMax: 1 x K highest elevation of each window [deg]

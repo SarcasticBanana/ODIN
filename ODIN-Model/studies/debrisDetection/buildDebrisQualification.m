@@ -48,7 +48,10 @@ function qualify = buildDebrisQualification(masterSizeFile, sensorTable)
         h = h + template;
         k = k + template;
         v = v + template;
-        assert(all(k>=1 & k<=numel(ranges) & k==fix(k),'all'));
+        if ~all(k>=1 & k<=numel(ranges) & isapprox(k,fix(k),'tight'),'all')
+            keyboard;
+        end
+        assert(all(k>=1 & k<=numel(ranges) & isapprox(k,fix(k),'tight'),'all'));
         assert(all(isfinite(v) & v>=0,'all'),'Expected finite nonnegative speed.');
         bin = discretize(h,edges);
         active = isfinite(bin);

@@ -1,132 +1,121 @@
 clear; close all; clc;
 
-addpath(fullfile(fileparts(mfilename('fullpath')), '..'));
 odinPath;
 
+%% orbit
 cfg = config();
 cfg.h = 600;                  % Your chosen altitude [km]
-nOrbit = 10;
+cfg.ode.dtOut = 1;
+nOrbit = 1;
 out = propagate(cfg, nOrbit);     % Ale's orbit calculation
 N = length(out.t);
 
-lat = sign(out.r(3,:)) .* acosd(vecnorm(out.r(1:2,:)) ./ vecnorm(out.r));
+%% data rates
+noiseSteadyState = load('model/Payload Models/Event Data Simulation Model/censusNoise/steadyState.mat');
+nx = 2560;
+ny = 2560;
+% uncomment to generate new noise data (longer is better but will take more time)
+% [events,~] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, 0, 1, noiseSteadyState.steadyStateUps, false);
+% save("studies/CDHpipeline/noiseEvents.mat","events");
+load("noiseEvents.mat");
+nEvents = length(events);
+events = events(round(nEvents/10):end,:);
+events(:,4) = events(:,4)-events(1,4);
 
-debrisRateCoeff = 1; % guess
-dataPerDebris = 1e6; % 1 Mb, guess
-%DLIntervals = [out.T*(0:nOrbit);out.T*(0:nOrbit)+out.T/10];
-% K_DL = 1e4; % 1 Mbps, guess
-% R_GNC = 100; % 100 b/s, guess
-% R_EPS = 100;
-% R_Struct = 10; % 10 b/s, guess
-% pi_c = 5; % compression ratio, guess
-% 
-% opts = odeset('NonNegative',1,'MaxStep',10);
-% [tout,Dout] = ode45(@(t,D) dataTime(t,D,debrisRateCoeff,out.t,lat,DLIntervals,dataPerDebris,K_DL,R_GNC,R_EPS,R_Struct,pi_c), ...
-%     [0, out.t(end)],[0; 0],opts);
+times = events(:,4);
+tBin = 0.01;
+tCenters = tBin/2:tBin:times(end)-tBin/2;
+binStarts = 0:tBin:times(end)-tBin;
+bps = zeros(numel(binStarts),1);
+for i=1:numel(binStarts)
+    xTimes = times(times>binStarts(i) & times<binStarts(i)+tBin);
+    yNs = 1:numel(xTimes);
+    [p,~] = polyfit(xTimes,yNs,1);
+    bps(i) = p(1)*(2560^2)/(nx*ny)*64;
+end
 
-noiseSamples = load('model/Payload Models/Event Data Simulation Model/eventSamplesNoise.mat');
-dataRateTimes = noiseSamples.tspost;
-dataRates = noiseSamples.dataRate16;
+dataRate.mean = mean(bps);
+dataRate.std = std(bps);
 
-% DRTimesInterp = linspace(0,max(dataRateTimes),100);
+% dataRates = linspace(min(bps),max(bps));
+% gaussianPDF = exp(-(dataRates-dataRate.mean).^2/(2*dataRate.std^2))/sqrt(2*pi*dataRate.std^2);
 % figure; hold on;
-% scatter(dataRateTimes,dataRates/1e6);
-% plot(DRTimesInterp,interp1(dataRateTimes,dataRates/1e6,DRTimesInterp,'linear','extrap'),'-');
-% xlabel('Time (s)'); ylabel('Data Rate (Mbps');
-% grid on; box on;
+% histogram(bps,"Normalization","pdf","NumBins",10);
+% plot(dataRates,gaussianPDF);
 
+%% downlink intervals
 st = stations();
 [dl,c] = downlinkTimes(out,cfg,st);
 DLIntervals = dl';
 
+%% other
 K_DL = 56e6; % 56 Mbps, probably
 R_GNC = 230.4e3; % XACT baud: 230.4kHz
-R_EPS = 100; % 100 b/s, guess
+R_EPS = 100; % 100 b/s
 R_Struct = 100;
 headerBits = 48;
 dataBitsPerHeader = 65536*8;
 packetizationInflation = (headerBits+dataBitsPerHeader)/dataBitsPerHeader;
 pi_cAvg = 2.2357;
 pi_c = @(x) (randn(1,x)*0.0282+pi_cAvg)/packetizationInflation; % compression ratio,
-pi_cVal = pi_cAvg/packetizationInflation; %maube
-storage_cap = 0.8*64 * 8e9; % [b] Upper bound on storage SD card
+storage_cap = 0.8*256e9*64; % [b] Upper bound on storage SD card (80% of 256GB)
 recollect_threshold = 0; % [b] Describes threshold required during calibration to start re-collecting data after SD card fills up.
 
-dt = 0.5;
-%global eventHappening tEvent downlinking
-%eventHappening = 0;
-%tEvent = 0;
-%downlinking = 0;
+dt = 1;
 
 phase_type = "Calibrate";
-% if strcmpi(phase_type, "Calibrate")
-%     opts = odeset('NonNegative',1,'MaxStep',10,'AbsTol',1); % just collect data, no need to model probabilist events
-%     t_vec = [0, out.t(end)]; % Let ode45 choose step
-% else
-%     opts = odeset('NonNegative',1,'MaxStep',10,'AbsTol',1);
-%     t_vec = 0:dt:out.t(end); 
-% end
-% 
-% [tout,Dout] = ode45(@(t,D) dataTime(t,D,phase_type,debrisRateCoeff,out.t,lat,DLIntervals,dataPerDebris,K_DL,R_GNC,R_EPS,R_Struct,pi_cVal), ...
-%     t_vec,[0; 0],opts);
-% 
-% debrisRateOut = interp1(out.t,debrisRate,tout)'; % events/second
 
-t_vec = 0:dt:out.t(end);
+t_vec = (0:dt:out.t(end))';
 nSteps = numel(t_vec);
-D = zeros(2, nSteps);
-dDdt = zeros(1, nSteps);
+D = zeros(nSteps, 1);
+dDdt = zeros(nSteps,1);
 
 for k = 1:nSteps
-    
-    f = dataTime(t_vec(k),D(:,k),phase_type,debrisRateCoeff,out.t,lat,DLIntervals,dataPerDebris,K_DL,R_GNC,R_EPS,R_Struct,pi_cVal);
-    dDdt(k) = f(1);
+    dDdt(k) = dataTime(t_vec(k),D(k),phase_type,dataRate,DLIntervals,K_DL,R_GNC,R_EPS,R_Struct,pi_c(1));
     if k < nSteps
-        D(:,k+1) = max(D(:,k) + dt*f, 0);   % stored data can't go negative
+        D(k+1) = max(D(k) + dt*dDdt(k), 0);   % stored data can't go negative
     end
 end
-tout= t_vec';
-Dout = D';
 
-% DLIdx = any(cell2mat(arrayfun(@(i) tout>=DLIntervals(1,i) & tout<=DLIntervals(2,i),1:length(DLIntervals),'UniformOutput',false))');
-% debrisRates = (debrisRateCoeff*normpdf(interp1(out.t,lat,tout),0,90))'; 
-% R_payload = debrisRates * dataPerDebris .* double(~DLIdx);
-% 
-% % only downlink data that you can downlink
-% K_DLmin = min(Dout(:,1) + 1/pi_cVal*(R_GNC+R_EPS+R_Struct),K_DL)' .* double(DLIdx); 
-% 
-% dDdt = 1/pi_cVal*(R_payload+R_GNC+R_EPS+R_Struct) - K_DLmin;
-
-figure; hold on;
-plot(tout,Dout(:,1),'b','LineWidth',2);
-ylabel("Data Stored (Bits)");
-yyaxis('right');
-plot(tout,dDdt,'r','LineWidth',2);
-ylabel("Total Data Rate (Bits/s)");
-xlabel("Time (s)");
+%%
+figure("Position",[0.5 0.5 16 4]);
+hold on;
+plot(t_vec/out.T,D,'b','LineWidth',2);
+ylabel("Data (Bits)");
+xregion(DLIntervals(1,:)/out.T,DLIntervals(2,:)/out.T,"FaceColor",[0 1 0]);
+xlim('tickaligned');
 box on; grid on;
+xlabel("# Orbit");
+leg = legend("Data Stored","Downlink Periods","Location","northoutside");
+leg.NumColumns = 2;
 
-function y = normpdf(x,mu,sigma)
-    y = 1/(sigma*sqrt(2*pi)) * exp(-(x-mu).^2/(2*sigma^2));
-end
+exportgraphics(gcf,"studies/CDHpipeline/dataVolumeCalibration.pdf","ContentType","vector");
 
-function dDdt = dataTime(t,D, phase_type, debrisRateCoeff,oldTime,lat,DLIntervals,dataPerDebris,K_DL,R_GNC,R_EPS,R_Struct,pi_c)
+figure("Position",[0.5 0.5 16 4]);
+plot(t_vec/out.T,dDdt,'r','LineWidth',1);
+ylabel("Total Data Rate (Bits/s)");
+ylabel("Data Rate (Bits/s)");
+xregion(DLIntervals(1,:)/out.T,DLIntervals(2,:)/out.T,"FaceColor",[0 1 0]);
+xlim('tickaligned');
+box on; grid on;
+xlabel("# Orbit");
+leg = legend("Data Rate","Downlink Periods","Location","northoutside");
+leg.NumColumns = 2;
 
+exportgraphics(gcf,"studies/CDHpipeline/dataRateCalibration.pdf","ContentType","vector");
 
-        debrisRates = debrisRateCoeff*normpdf(interp1(oldTime,lat,t),0,90); % events/second
+function dDdt = dataTime(t,D,phase_type,dataRate,DLIntervals,K_DL,R_GNC,R_EPS,R_Struct,pi_c)
+    DLIdx = any(arrayfun(@(i) t>=DLIntervals(1,i) & t<=DLIntervals(2,i),1:width(DLIntervals)));
 
-        DLIdx = any(arrayfun(@(i) t>=DLIntervals(1,i) & t<=DLIntervals(2,i),1:length(DLIntervals)));
-       
-        R_payload = debrisRates * dataPerDebris * double(~DLIdx);
-    
-        % only downlink data that you can downlink
-        K_DLmin = min(D(1) + 1/pi_c*(R_GNC+R_EPS+R_Struct),K_DL) * double(DLIdx);
-    
-        % disp(num2str(t));
-    
-        % if t>5797
-        %     keyboard;
-        % end
-        dDdt = [1/pi_c*(R_payload+R_GNC+R_EPS+R_Struct) - K_DLmin;
-                0];
+    R_payload = randn(1)*dataRate.std+dataRate.mean * double(~DLIdx);
+
+    % only downlink data that you can downlink
+    K_DLmin = min(D + 1/pi_c*(R_GNC+R_EPS+R_Struct),K_DL) * double(DLIdx);
+
+    % disp(num2str(t));
+
+    % if t>5797
+    %     keyboard;
+    % end
+    dDdt = 1/pi_c*(R_payload+R_GNC+R_EPS+R_Struct) - K_DLmin;
 end
