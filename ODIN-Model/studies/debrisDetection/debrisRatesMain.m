@@ -969,3 +969,26 @@ else
     fprintf('Selected TrollSat contact: orbit %d, peak elevation %.1f deg.\n', ...
         orbitIndex(pick)+1, rawContact.elMax(pick));
 end
+
+%% Daily and five-year qualified exposure by diameter
+% Existing report: row 1 = 1 <= D < 5 cm, row 2 = 1 <= D < 3 cm.
+available10d = missionExposureReport.Available_object_s;
+
+diameterBand = ["1 <= D < 3 cm"; "3 <= D < 5 cm"];
+exposure10d = [available10d(2); available10d(1) - available10d(2)];
+
+modeledDays = (tMission(end) - tMission(1)) / 86400;
+missionDays = 5 * 365.25;
+
+meanDailyExposure = exposure10d / modeledDays;
+fiveYearExposure  = meanDailyExposure * missionDays;
+
+diameterExposureReport = table(diameterBand, exposure10d, ...
+    meanDailyExposure, fiveYearExposure, ...
+    'VariableNames', {'DiameterBand','Available10d_object_s', ...
+    'MeanDaily_object_s','FiveYear_object_s'});
+disp(diameterExposureReport);
+
+
+%% Expected Detections
+debrisPassageCounts;
