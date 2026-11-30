@@ -7,11 +7,14 @@ nySteady = 512;
 nx = 2560;
 ny = 2560;
 
-tSteadyState = 1e3;
-steadyState = [];
+tSteadyState = 1500;
 [~,steadyState] = eventDataStreamFun(nxSteady, nySteady, -nxSteady, -nySteady, 0, 0, 0, tSteadyState, [], true, "steady_state");
 steadyStateUps.V = repmat(steadyState.V,nx/nxSteady,ny/nySteady);
 steadyStateUps.V_ref = repmat(steadyState.V_ref,nx/nxSteady,ny/nySteady);
+save("model/Payload Models/Event Data Simulation Model/censusNoise/steadyState.mat","steadyStateUps")
+%%
+tSteadyState = 1;
+[~,steadyState] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, 0, tSteadyState, steadyStateUps, true, "steady_state");
 
 %%
 N = 6;
