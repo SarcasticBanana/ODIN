@@ -20,7 +20,8 @@ nx = 2560;
 ny = 2560;
 % uncomment to generate new noise data (longer is better but will take more time)
 % noiseSteadyState = load('model/Payload Models/Event Data Simulation Model/censusNoise/steadyState.mat');
-% [events,~] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, 0, 10, noiseSteadyState.steadyStateUps, false);
+% tSim = 10;
+% [events,~] = eventDataStreamFun(nx, ny, -nx, -ny, 0, 0, 0, tSim, noiseSteadyState.steadyStateUps, false);
 % save("studies/CDHpipeline/noiseEvents.mat","events");
 load("noiseEvents.mat");
 nEvents = length(events);
@@ -54,24 +55,23 @@ ylabel("PDF");
 exportgraphics(gcf,"studies/CDHpipeline/figures/dataRateHist.pdf","ContentType","vector");
 
 %% debris probabilities
-debrisRates = load("studies\debrisDetection\debrisRateSaves\debrisRate14orbits.mat");
+load("studies\debrisDetection\debrisRateSaves\14orbits.mat");
 p_crossing = debrisRates.p_crossing;
 p_v_qual = debrisRates.p_v_qual;
-p_vrel = debrisRates.p_vrel;
-vBins  = 0:0.25:16;
-dv = diff(vBins);
+p_vR_qual = debrisRates.p_vR_qual;
+vBins = debrisRates.vBins;
+dv = debrisRates.dv;
 vCenters = vBins(1:end-1)+dv/2;
-rawSensorData = readtable("Sensor_Residence_Time_Trade 3.csv");
-Rs = unique(rawSensorData.SlantRange_km);
-dR = (circshift(Rs, -1) - circshift(Rs, 1)) / 2;
-dR(1) = dR(2);
-dR(end) = dR(end-1);
+
+Rs = debrisRates.Rs;
+dR = debrisRates.dR;
+binArea  = dv .* dR(:)';
 
 extendFactor = floor(length(out.t)/length(p_crossing));
 remainingExtend = length(out.t)-length(p_crossing)*extendFactor;
 p_crossExtend = [repmat(p_crossing,[extendFactor,1]); p_crossing(1:remainingExtend)];
 p_vQualExtend = [repmat(p_v_qual,[1,extendFactor]), p_v_qual(:,1:remainingExtend)];
-p_vExtend = cat(3,repmat(p_vrel,[1,1,extendFactor]), p_vrel(:,:,1:remainingExtend));
+p_vRExtend = cat(3,repmat(p_vR_qual,[1,1,extendFactor]), p_vR_qual(:,:,1:remainingExtend));
 
 %%
 figure("Position",[0.5 0.5 16 4]);
@@ -134,21 +134,28 @@ for k = 1:nSteps
         downlinking = D(k)>storage_cap && any(arrayfun(@(i) t_vec(k)>=DLIntervals(1,i) & t_vec(k)<=DLIntervals(2,i),1:width(DLIntervals)));
 
         if rand<=interp1(out.t,p_crossExtend,t_vec(k)) && ~downlinking
-            probs = interp1(out.t,p_vQualExtend',t_vec(k))' .* dv';
-            % Sample bin indices, then draw uniformly inside each selected bin
-            % Keep only bins large enough to advance the CDF in double precision
-            activeBins = find(probs > eps(sum(probs)));
-            activeProbs = probs(activeBins);
-            activeProbs = activeProbs / sum(activeProbs);   % renormalize to exact 1
+            pdf2D    = p_vRExtend(:,:,k);                   % or p_vR_all(:,:,it)
+            probs    = reshape(pdf2D .* binArea, [], 1);    % discrete probability per (v, R) bin
+            
+            activeIdx   = find(probs > eps(sum(probs)));
+            activeProbs = probs(activeIdx);
+            activeProbs = activeProbs / sum(activeProbs);
+        
             cdfEdges = [0; cumsum(activeProbs)];
             cdfEdges(end) = 1;
-            localIdx = discretize(rand, cdfEdges);
-            binIdx   = activeBins(localIdx);
-            vEvent = vBins(binIdx)' + rand .* dv(binIdx);
+        
+            localIdx     = discretize(rand, cdfEdges);
+            linIdx       = activeIdx(localIdx);
+            [vBin, rBin] = ind2sub([length(dv), length(dR)], linIdx);
+        
+            % Draw continuously inside each selected (v, R) bin
+            vEdges   = vBins(:);
+            vEvent = vEdges(vBin) + rand .* dv(vBin);
+            REvent = Rs(rBin)     + (rand - 0.5) .* dR(rBin);
 
             % Vpix = V (km/s) * (focalLength / slantRange) / pixelPitch =approx= 15e3*(0.475/200e3)/4.86e-6
-            REvent = 200e3; % need to random sample this
-            Vpixel = vEvent*1e3*0.475/REvent/4.86e-6;
+            % REvent = 200e3; % need to random sample this
+            Vpixel = vEvent*1e3*0.475/(REvent*1e3)/4.86e-6;
 
             theta = (pi/2)*rand; % random debris direction
             y0 = randi([0, ny]);

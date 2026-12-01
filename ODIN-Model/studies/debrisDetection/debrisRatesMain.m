@@ -133,11 +133,10 @@ end
 %% observed relative velocity and slant ranges from spacecraft position (over time) (hella optimized)
 clearvars -except alts decs debrisDens2d thetaHat incs nIncs decUniq
 doQualify = true;   % Toggle sensor qualification & transverse-speed math
-
 cfg = config();
 cfg.h = 600;
 cfg.ode.dtOut = 60;
-nOrbit = 14;
+nOrbit = 1;
 out = propagate(cfg, nOrbit);
 N = length(out.t);
 
@@ -159,7 +158,8 @@ Rs = unique(rawSensorData.SlantRange_km);
 
 if doQualify
     sizeFile = "\studies\debrisDetection\MASTER_Data\altsize_ODIN_2024_D010_070_t.txt";
-    qualify = buildDebrisQualification(sizeFile, rawSensorData);
+    % qualify = buildDebrisQualification(sizeFile, rawSensorData);
+    qualify = buildDebrisQualificationOptim(sizeFile, rawSensorData);
 end
 
 dR = (circshift(Rs, -1) - circshift(Rs, 1)) / 2;
@@ -218,17 +218,19 @@ cosInc = cos(incRow);                                % [1 x nIncs]
 vBins  = 0:0.25:16;
 dv     = diff(vBins(:));             % [nVBins x 1]
 nVBins = numel(vBins) - 1;
+binArea  = dv .* dR(:)';             % [nVBins x nR] area element (dv * dR)
 
 % Preallocate outputs
-p_vrel              = zeros(nVBins, nR, N);
-p_v_all             = zeros(nVBins, N);
+p_vRgt_all = zeros(nVBins, nR, N);     % Joint PDF p(v_rel, R | t) for all debris
+p_vgt_all             = zeros(nVBins, N); % p(v | t)
 NinView             = zeros(N, 1);
 Nsub3InView     = zeros(N, 1);           % All modeled 1 <= D < 3 cm objects in FOV
 meanRange_km        = nan(N, 1);
 polarEdgeVolume_km3 = zeros(N, 1);
 
 if doQualify
-    p_v_qual         = zeros(nVBins, N);
+    p_vgt_qual         = zeros(nVBins, N);
+    p_vRgt_qual = zeros(nVBins, nR, N); % Joint PDF p(v_rel, R | t) for qualified debris
     NqualHistory     = zeros(nVBins, nR, N);
     NqualInView      = zeros(N, 1);
     NqualOutsideBins = zeros(N, 1);
@@ -325,7 +327,9 @@ for it = 1:N
             [actRow, ~] = find(nz);
             vAll = [vrelMag_asc(nz);  vrelMag_desc(nz)];
             rAll = [rIdx_act(actRow); rIdx_act(actRow)];
-            if any(rAll~=fix(rAll),'all'); keyboard; end
+            while any(rAll~=fix(rAll),'all')
+                rAll = [rIdx_act(actRow); rIdx_act(actRow)];
+            end
             wAll = [w_branch(nz);     w_branch(nz)];
 
             NinView(it)      = sum(wAll);
@@ -334,18 +338,20 @@ for it = 1:N
             vIdx    = discretize(vAll, vBins);
             ok      = ~isnan(vIdx);
             binSubs = [vIdx(ok), rAll(ok)];
-            if any(binSubs~=fix(binSubs),'all'); keyboard; end
+            while any(binSubs~=fix(binSubs),'all')
+                binSubs = [vIdx(ok), rAll(ok)];
+            end
 
             N_vr = accumarray(binSubs, wAll(ok), [nVBins, nR], @sum, 0);
 
-            % Conditional PDF p(v_rel | R, t) and marginal PDF p(v_rel | t)
-            pdf_it = N_vr ./ (sum(N_vr, 1) .* dv);
-            pdf_it(isnan(pdf_it)) = 0;
-            p_vrel(:,:,it) = pdf_it;
+            totalAll = sum(N_vr, 'all');
+            if totalAll > 0
+                p_vRgt_all(:,:,it) = N_vr ./ (totalAll * binArea);
+            end
 
             N_v = sum(N_vr, 2);
             if sum(N_v) > 0
-                p_v_all(:, it) = N_v ./ (sum(N_v) * dv);
+                p_vgt_all(:, it) = N_v ./ (sum(N_v) * dv);
             end
 
             if doQualify
@@ -378,9 +384,14 @@ for it = 1:N
                 Nqual_vr = accumarray(binSubs, wQual(ok), [nVBins, nR], @sum, 0);
                 NqualHistory(:,:,it) = Nqual_vr;
 
+                totalQual = sum(Nqual_vr, 'all');
+                if totalQual > 0
+                    p_vRgt_qual(:,:,it) = Nqual_vr ./ (totalQual * binArea);
+                end
+
                 Nqual_v = sum(Nqual_vr, 2);
                 if sum(Nqual_v) > 0
-                    p_v_qual(:, it) = Nqual_v ./ (sum(Nqual_v) * dv);
+                    p_vgt_qual(:, it) = Nqual_v ./ (sum(Nqual_v) * dv);
                 end
 
                 % rate of qualified crossings
@@ -398,8 +409,8 @@ end
 %% relative velocities encountered over orbit
 decsc = atan2d(out.r(3,:),vecnorm(out.r(1:2,:)));
 figure; hold on;
-pvAllHist = histogram("BinEdges",vBins,"BinCounts",p_v_all(:,1));
-pvQualHist = histogram("BinEdges",vBins,"BinCounts",p_v_qual(:,1));
+pvAllHist = histogram("BinEdges",vBins,"BinCounts",p_vgt_all(:,1));
+pvQualHist = histogram("BinEdges",vBins,"BinCounts",p_vgt_qual(:,1));
 legend("All Debris", "Qualified", "Location", "northwest");
 xlabel("Relative Velocity (km/s)");
 ylabel("pdf");
@@ -408,15 +419,15 @@ grid on; box on;
 for it=2:N
     pause(0.1);
     drawnow;
-    pvAllHist.BinCounts = p_v_all(:,it)';
-    pvQualHist.BinCounts = p_v_qual(:,it)';
+    pvAllHist.BinCounts = p_vgt_all(:,it)';
+    pvQualHist.BinCounts = p_vgt_qual(:,it)';
     title(sprintf("Time: %.0fs, Declination: %.2fdeg",out.t(it),decsc(it)));
 end
 
 %% Whole-orbit histogram and relative speed versus slant range animation
 % Rerun this section for playback with the completed histories in memory.
 framePause_s = 0.08;
-nFrames = size(p_vrel,3);
+nFrames = size(p_vgRt,3);
 t = out.t(:);
 if isdatetime(t) || isduration(t)
     t = seconds(t-t(1));
