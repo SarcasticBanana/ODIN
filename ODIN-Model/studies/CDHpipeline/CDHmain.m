@@ -111,8 +111,8 @@ storage_cap = 0.8*256e9*8; % [b] Upper bound on storage SD card (80% of 256GB)
 % dt = 10;
 dt = 60;
 
-% phase_type = "calibrate";
-phase_type = "autodetection";
+phase_type = "Calibration";
+% phase_type = "Autodetection";
 
 t_vec = (0:dt:out.t(end))';
 nSteps = numel(t_vec);
@@ -126,11 +126,11 @@ for k = 1:nSteps
     tic;
 
     pi_cVal = pi_c();
-    if phase_type == "calibrate"
+    if phase_type == "Calibration"
         downlinking = any(arrayfun(@(i) t_vec(k)>=DLIntervals(1,i) & t_vec(k)<=DLIntervals(2,i),1:width(DLIntervals)));
         R_payload = randn*dataRate.std+dataRate.mean * double(~downlinking);
         DEvent = dt*R_payload/pi_cVal;
-    elseif phase_type == "autodetection"
+    elseif phase_type == "Autodetection"
         downlinking = D(k)>storage_cap && any(arrayfun(@(i) t_vec(k)>=DLIntervals(1,i) & t_vec(k)<=DLIntervals(2,i),1:width(DLIntervals)));
 
         if rand<=interp1(out.t,p_crossExtend,t_vec(k)) && ~downlinking
@@ -195,7 +195,7 @@ end
 
 maxD = max(D);
 fprintf("Over %.2f days (%.f orbits), stored a maximum of %.2fGb = %.2fGB, downlinked a total of %.2fGb = %.2fGB\n",t_vec(end)/24,nOrbit,maxD/1e9,maxD/8e9,D_DLtot(end)/1e9,D_DLtot(end)/8e9);
-if phase_type=="autodetection"
+if phase_type=="Autodetection"
     avgDataRate = maxD/t_vec(end);
     fprintf("Average data rate is %.2f kbps so time to fill 80%% of storage is %.2f days (%.2f orbits)\n",avgDataRate/1e3, storage_cap/avgDataRate/3600/24,storage_cap/avgDataRate/out.T);
 end
@@ -213,7 +213,7 @@ ylabel("Data (Gb)");
 leg = legend("Data Stored","Downlink Periods","Location","northoutside");
 leg.NumColumns = 2;
 
-exportgraphics(gcf,"studies/CDHpipeline/figures/dataVolumeCalibration.pdf","ContentType","vector");
+exportgraphics(gcf,sprintf("studies/CDHpipeline/figures/dataVolume%s.pdf",phase_type),"ContentType","vector");
 
 figure("Position",[0.5 0.5 16 4]);
 plot(t_vec/out.T,dDdt/1e6,'r','LineWidth',1);
@@ -225,4 +225,4 @@ xlabel("# Orbit");
 leg = legend("Data Rate","Downlink Periods","Location","northoutside");
 leg.NumColumns = 2;
 
-exportgraphics(gcf,"studies/CDHpipeline/figures/dataRateCalibration.pdf","ContentType","vector");
+exportgraphics(gcf,sprintf("studies/CDHpipeline/figures/dataRate%s.pdf",phase_type),"ContentType","vector");
