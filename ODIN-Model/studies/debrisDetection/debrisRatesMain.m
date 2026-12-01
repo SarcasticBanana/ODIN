@@ -137,7 +137,7 @@ doQualify = true;   % Toggle sensor qualification & transverse-speed math
 cfg = config();
 cfg.h = 600;
 cfg.ode.dtOut = 60;
-nOrbit = 1;
+nOrbit = 14;
 out = propagate(cfg, nOrbit);
 N = length(out.t);
 
@@ -240,8 +240,6 @@ end
 totalToc = 0;
 
 for it = 1:N
-    fprintf("looking at step %02i/%i (%i%%, %.1fs left)\n", ...
-        it, N, round(100*it/N), totalToc/(it/N) - totalToc)
     tic;
 
     rSC = out.r(:,it);
@@ -327,6 +325,7 @@ for it = 1:N
             [actRow, ~] = find(nz);
             vAll = [vrelMag_asc(nz);  vrelMag_desc(nz)];
             rAll = [rIdx_act(actRow); rIdx_act(actRow)];
+            if any(rAll~=fix(rAll),'all'); keyboard; end
             wAll = [w_branch(nz);     w_branch(nz)];
 
             NinView(it)      = sum(wAll);
@@ -367,7 +366,7 @@ for it = 1:N
 
                 altAll         = [h_act(actRow); h_act(actRow)];
                 speedForSensor = [vPerp_asc(nz); vPerp_desc(nz)];
-                pSizeQual      = qualify(altAll, rAll, speedForSensor);
+                [pSizeQual, pQualSub3, pAllSub3] = qualify(altAll, rAll, speedForSensor);
                 wQual = wAll .* pSizeQual;       % Existing full-population calculation
                 Nsub3InView(it)     = dot(wAll, pAllSub3);
                 NqualSub3InView(it) = dot(wAll, pQualSub3);
@@ -393,6 +392,7 @@ for it = 1:N
     end
 
     totalToc = totalToc + toc;
+    fprintf("finished step %02i/%i (%i%%, %.1fs left)\n",it, N, round(100*it/N), totalToc/(it/N) - totalToc)
 end
 
 %% relative velocities encountered over orbit
@@ -412,23 +412,6 @@ for it=2:N
     pvQualHist.BinCounts = p_v_qual(:,it)';
     title(sprintf("Time: %.0fs, Declination: %.2fdeg",out.t(it),decsc(it)));
 end
-
-%%
-pdfCol   = p_v_qual(:, it);          % or p_v_all(:, it)
-probs    = pdfCol .* dv;
-% Sample bin indices, then draw uniformly inside each selected bin
-% Keep only bins large enough to advance the CDF in double precision
-activeBins = find(probs > eps(sum(probs)));
-activeProbs = probs(activeBins);
-activeProbs = activeProbs / sum(activeProbs);   % renormalize to exact 1
-
-cdfEdges = [0; cumsum(activeProbs)];
-cdfEdges(end) = 1;
-
-localIdx = discretize(rand(1), cdfEdges);
-binIdx   = activeBins(localIdx);
-
-vSamples = vBins(binIdx)' + rand(1) .* dv(binIdx)
 
 %% Whole-orbit histogram and relative speed versus slant range animation
 % Rerun this section for playback with the completed histories in memory.

@@ -2,6 +2,8 @@
 *.asv
 /model/Payload Models/Event Data Simulation Model/census/*.txt
 /model/Payload Models/Event Data Simulation Model/censusNoise/*.txt
+/studies/debrisDetection/debrisRateSaves/*.mat
+
 
 # Windows folder settings
 desktop.ini
